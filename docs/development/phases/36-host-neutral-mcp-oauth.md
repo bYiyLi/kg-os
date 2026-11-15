@@ -2,7 +2,7 @@
 
 <!-- cspell:words mcpserver mcpoauth mcpauth veth -->
 
-**状态：`in_progress`（2026-11-15；P36-01–05 的代码、安全回归、完整 Mac `pnpm validate` 与 OpenClaw Linux amd64 隔离 Docker/SDK/OAuth 均已通过；当前变更的精确 Git SHA 公开 CI 与真实 ChatGPT/Muse 宿主登录、Token、Tool、重连和撤销尚待验收。参见文末最新证据，历史 2026-11-07 记录不作为当前结果）。**
+**状态：`in_progress`（2026-11-15；P36-01–05 的代码、Mac `pnpm validate`、OpenClaw Linux amd64 隔离 Docker/SDK/OAuth、精确源码公开 CI 和 v0.3.22 正式 Release 均已通过；仅真实 ChatGPT/Muse 宿主登录、Token、Tool、重连和撤销尚未取得完整验收证据。参见文末最新证据，历史 2026-11-07 记录不代表当前交付状态）。**
 
 ## 目标与范围
 
@@ -105,3 +105,11 @@
 - **Mac 完整质量与前端验收**：同一工作树完整 `pnpm validate` **exit 0**，经过冻结依赖、MCP 文档、构建、Go 全仓 Race、全仓 staticcheck、Go 语句覆盖率 **90.2% ≥ 90%**、Go 漏洞扫描无已知漏洞、Vitest **95/95** 个测试文件 / **932** 项测试、TypeScript 分支覆盖率 **90.22% ≥ 90%**、MCP Tool 合同、Playwright **85/85**、类型/格式、重复代码、许可证、安全和 diff 门禁。npm 审计 **14 moderate / 4 low**、无 High/Critical，仍为非阻断依赖风险；不宣称零漏洞。
 - **OpenClaw Linux amd64 独立 Docker 与 OAuth/SDK**：仅通过 Nexum 在 `/data/apps/KgosDev/validation/phase36-cimd-20261115` 创建隔离源码目录，同当前 Mac 改动的 OAuth、测试和 `Dockerfile.unified` SHA-256 一致。官方 `Dockerfile.unified` + 发行固定的 Lithograph v0.3.7 和 Go 1.27.4 完成正式 Linux amd64 构建，候选镜像 `kgos-phase36-cimd-20261115:local`；使用脚本原生支持的 `KGOS_UNIFIED_DOCKER_SMOKE_NETWORK=host`、独立端口 **41871**、**1 GiB/no-swap** 与测试临时 Volume 的 `scripts/mcp-unified-docker-smoke.mjs` **exit 0**：31/31 SDK 方法、Web/API/MCP、真实 Go `kgosd`、非 root/无 Node.js Runtime、OAuth 重启/Refresh/Revoke 与持久化均通过。首次使用默认 bridge 失败发生在 Docker 连接 veth 的阶段（宿主 docker0 缺失），没有进入应用验收；未改 Docker Daemon 或长期 Dev，后改用脚本既有 host-network 路径成功，并确认 `kgos-dev-mcp-1` 仍为 healthy。**这一结果不是当前正式 Release、生产部署或真实 ChatGPT/Muse 宿主交互。**
 - **Review/关闭界限**：P36-01～05 在代码和可控的 Go/Web/Docker 集成范围内没有新的验收阻断项；保持旧 Scope 的历史 Access 到期、旧 Refresh 不能静默扩权、DCR 已注册 ID 绑定与失败 fail-closed、安全的出站 HTTPS/回调精确性等既有合同。由于源码仍是未提交工作树，本节**不声称**有对应精确 Git SHA 的公开 CI；`v0.3.21` 生产仍含本次已复现的 CIMD Bug，不可将本地修复视为已发布。完整 Phase 36 还要求当前源码公开 CI 与真实 ChatGPT/Muse 各自的 Discovery、显式同意、Token、Tool、重连与撤销证据；未实际完成前保持 `in_progress`，不修改 Knowledge、不伪称真实 Host 通过。
+
+### 2026-11-15 Phase 36 精确源码 CI 与 v0.3.22 正式发行核验（补充最新证据）
+
+- **已提交与已推送**：v0.3.22 代码提交 `3b4189030ca8e8db3141df2dfb883653b64f3dcb`，已推送私有 `kg-os` 的 `main`，只包含本阶段代码、回归测试、开发进度及产品/SDK/CLI/Web/Plugin 版本的 17 个相关文件。预提交 Lefthook `quick-check` 正常通过，未暂存原 Phase 37 工作树修改。已创建并推送 `v0.3.22` annotated Tag，远端解引用到同一源码 SHA，公开 `kg-releases/source.json` 在该 Tag 下的 `ref=refs/tags/v0.3.22`、`revision` 与源码完全一致。
+- **公开 CI 完成**：精确源码 `3b4189030ca8e8db3141df2dfb883653b64f3dcb` 的 [公开候选 CI Run 43669365984](https://github.com/bYiyLi/kg-releases/actions/runs/43669365984) 为 `success`，其中源码准备、Ubuntu 全仓 Validate、Linux amd64 官方 Docker Build/Smoke、候选 OCI 封装、Artifact 上传/重新下载、字节与 OCI 身份核验均通过。候选 Artifact ID 为 `14143872970`，绑定同一源码 SHA。
+- **正式 Release 与独立制品验真**：[正式 Release Run 43670810850](https://github.com/bYiyLi/kg-releases/actions/runs/43670810850) `success`，公开 [KG OS v0.3.22](https://github.com/bYiyLi/kg-releases/releases/tag/v0.3.22) 已标记 `Latest`，非草稿/非预发布；独立下载六份 Release 资产并逐项核对其 SHA-256 与公布大小，八 Skill 的 `kgos-plugin-v0.3.22.zip` 中 Manifest 的版本为 `0.3.22`，内嵌 `INSTALL.md` 与同版发布安装指南字节一致，中英文指南的校验文件正确。发行 Provenance 记载 `revision=3b4189030ca8e8db3141df2dfb883653b64f3dcb`、`version=0.3.22`、`platform=linux/amd64` 和原始候选 CI Run；以上均已实际回读。
+- **匿名 GHCR 身份验证**：经 Nexum 的 OpenClaw 远程 Linux 主机，未登录 GHCR 私有账户，通过公开 Token endpoint 取得匿名只读 Pull 身份，拉取 `ghcr.io/byiyli/kgos:v0.3.22` 的 OCI Manifest 与 Config Blob，逐字节计算的 Manifest 摘要为 `sha256:ab21fd3a24ba80cd0f71bde273f3d685d2f8daa020e3398f2e455ff4c7836f46`；Config/平台标识为 `linux/amd64`、版本标签 `v0.3.22`，源码修订标签精确对应 `3b4189030ca8e8db3141df2dfb883653b64f3dcb`。这是发行镜像的真实匿名访问/身份验证，不等于在生产部署。
+- **保留的真实 Host 验收缺口**：本次 OAuth Go、Web Playwright、OpenClaw 隔离容器和公开 CI 自动化均为可控测试；**尚未在用户真实 ChatGPT 与 Muse 客户端分别完成** Discovery → 登录 → 显式同意 → Code/Token → Tool → Refresh → 重连 → Revoke 的完整交互核验，也未证明已有旧 Scope 的 ChatGPT 连接在 v0.3.22 实际部署后自动恢复。生产环境在本轮**没有升级**；已确认的旧 v0.3.21 `invalid_client` Bug 不会因为新版本发布而自动消失。本 Phase 在真实宿主证据补齐并完成最后一轮 Review 前仍必须保持 `in_progress`，不把发布或模拟测试冒充该验收。
