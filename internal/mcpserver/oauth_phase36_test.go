@@ -141,12 +141,135 @@ func TestPhase36DCRRegistrationBrowserApprovalAndRefreshAfterRestart(t *testing.
 	}
 }
 
+func TestPhase36ChatGPTCIMDAcceptsAdditionalDeclaredGrantTypes(t *testing.T) {
+	f := newOAuthFixture(t)
+	metadata := map[string]any{
+		"client_id":                             oauthTestClient,
+		"client_uri":                            "https://chatgpt.com/",
+		"redirect_uris":                         []string{oauthTestRedirect},
+		"token_endpoint_auth_method":            "private_key_jwt",
+		"token_endpoint_auth_methods_supported": []string{"none", "private_key_jwt"},
+		"grant_types": []string{
+			"authorization_code",
+			"refresh_token",
+			"urn:ietf:params:oauth:grant-type:jwt-bearer",
+		},
+		"response_types":                  []string{"code"},
+		"client_name":                     "ChatGPT",
+		"logo_uri":                        "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+		"token_endpoint_auth_signing_alg": "RS256",
+		"jwks_uri":                        oauthTestJWKS,
+	}
+	body, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.metadata.body = body
+
+	requestID, response := f.begin(url.Values{"scope": {oauthScope + " " + oauthOfflineScope}})
+	if response.StatusCode != http.StatusSeeOther || requestID == "" {
+		body := parseOAuthJSON(t, response)
+		t.Fatalf("valid ChatGPT CIMD with an additional declared grant was rejected: status=%d body=%#v",
+			response.StatusCode, body)
+	}
+	response.Body.Close()
+
+	approved := f.approve(requestID, oauthTestAdmin, f.server.URL)
+	if approved.StatusCode != http.StatusOK {
+		t.Fatalf("ChatGPT browser approval failed: %d", approved.StatusCode)
+	}
+	approved.Body.Close()
+
+	// Accepting a client's declaration is not an implementation of that grant.
+	// KG OS still exposes only authorization_code and refresh_token at /token.
+	unsupported := f.postForm("/oauth/token", url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		"client_id":  {oauthTestClient},
+	}, "")
+	if unsupported.StatusCode != http.StatusBadRequest {
+		t.Fatalf("JWT bearer grant unexpectedly enabled: %d", unsupported.StatusCode)
+	}
+	if body := parseOAuthJSON(t, unsupported); body["error"] != "unsupported_grant_type" {
+		t.Fatalf("JWT bearer grant should remain unsupported: %#v", body)
+	}
+}
+
+func TestPhase36CIMDRequiresAuthorizationCodeWhenGrantTypesAreDeclared(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		grants []string
+	}{
+		{name: "refresh-only", grants: []string{"refresh_token"}},
+		{name: "jwt-bearer-only", grants: []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthFixture(t)
+			metadata := map[string]any{
+				"client_id": oauthTestClient, "client_name": "Client without authorization_code",
+				"redirect_uris":              []string{oauthTestRedirect},
+				"grant_types":                tc.grants,
+				"response_types":             []string{"code"},
+				"token_endpoint_auth_method": "none",
+			}
+			body, err := json.Marshal(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.metadata.body = body
+			_, response := f.begin(nil)
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusBadRequest {
+				t.Fatalf("CIMD without authorization_code was accepted: %d", response.StatusCode)
+			}
+			if body := parseOAuthJSON(t, response); body["error"] != "invalid_client" {
+				t.Fatalf("unexpected error for client without authorization_code: %#v", body)
+			}
+		})
+	}
+}
+
+func TestPhase36CIMDOmittedAndEmptyGrantTypesUseAuthorizationCodeDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		grants []string
+	}{
+		{name: "omitted"},
+		{name: "empty-list", grants: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthFixture(t)
+			metadata := map[string]any{
+				"client_id": oauthTestClient, "client_name": "Client with default grant",
+				"redirect_uris":              []string{oauthTestRedirect},
+				"response_types":             []string{"code"},
+				"token_endpoint_auth_method": "none",
+			}
+			if tc.grants != nil {
+				metadata["grant_types"] = tc.grants
+			}
+			body, err := json.Marshal(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.metadata.body = body
+			requestID, response := f.begin(nil)
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusSeeOther || requestID == "" {
+				t.Fatalf("default authorization_code grant rejected: status=%d", response.StatusCode)
+			}
+		})
+	}
+}
+
 func TestPhase36DCRInputBoundsAndRateLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
 	}{
 		{"secret", func(m map[string]any) { m["token_endpoint_auth_method"] = "client_secret_basic" }},
+		{"unsupported additional grant", func(m map[string]any) {
+			m["grant_types"] = []string{"authorization_code", "urn:ietf:params:oauth:grant-type:jwt-bearer"}
+		}},
 		{"invalid application type", func(m map[string]any) { m["application_type"] = "invalid" }},
 		{"private callback", func(m map[string]any) { m["redirect_uris"] = []string{"http://10.0.0.3:9000/cb"} }},
 		{"userinfo callback", func(m map[string]any) { m["redirect_uris"] = []string{"https://user@client.example/cb"} }},

@@ -66,6 +66,10 @@ func TestOAuthConsentCodeCapacityNeverConsumesPendingApproval(t *testing.T) {
 	ticket, page := f.begin(nil)
 	page.Body.Close()
 	base := f.broker.now()
+	// The fixture inserts a full code table using real SQLite I/O. A busy
+	// test host can take over one second, so freeze the broker clock until
+	// capacity is asserted instead of letting early rows expire mid-seed.
+	f.broker.now = func() time.Time { return base }
 	for i := range maxPendingOAuth {
 		label := fmt.Sprintf("pending-code-%d", i)
 		err := f.store.PutCode(context.Background(), mcpoauth.Code{

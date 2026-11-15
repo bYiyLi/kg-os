@@ -1,8 +1,8 @@
 # Phase 36：通用 MCP OAuth 客户端发现与安全授权
 
-<!-- cspell:words mcpserver mcpoauth mcpauth -->
+<!-- cspell:words mcpserver mcpoauth mcpauth veth -->
 
-**状态：`in_progress`（2026-11-07；Go/Web 代码和专项验收已有证据，完整 `pnpm validate`、Linux amd64 隔离 Docker、公开 CI 与真实 Muse/ChatGPT 仍未全部通过；未发布）。**
+**状态：`in_progress`（2026-11-15；P36-01–05 的代码、安全回归、完整 Mac `pnpm validate` 与 OpenClaw Linux amd64 隔离 Docker/SDK/OAuth 均已通过；当前变更的精确 Git SHA 公开 CI 与真实 ChatGPT/Muse 宿主登录、Token、Tool、重连和撤销尚待验收。参见文末最新证据，历史 2026-11-07 记录不作为当前结果）。**
 
 ## 目标与范围
 
@@ -95,3 +95,13 @@
 ### 2026-11-08 出站安全范围调整（D128）
 
 按用户明确决定，MCP OAuth CIMD/JWKS 出站不再进行公网 IP、私网/保留网段或代理 Fake-IP 的 SSRF 目的地址过滤。原 P36-02 公网 IP/DNS rebinding 阻断要求及本阶段历史 Review 中的同类安全结论，不再作为当前实现验收条件；HTTPS/TLS、禁止重定向、客户端身份/redirect、JWKS 签名、大小/时间/并发限制仍需回归。旧版本测试记录仅代表原版本，不能当作新策略已发布或真实 Host 已验收。
+
+### 2026-11-15 ChatGPT CIMD 兼容修复及 Phase 36 全量开发验收（同一未提交工作树）
+
+- **已确认生产事故与根因**：正式 KG OS v0.3.21 的 `GET /oauth/authorize` 对实际 ChatGPT CIMD 返回 `invalid_client`。生产主机只读获取 `https://chatgpt.com/oauth/client.json` 得到 HTTP 200，Client ID 与回调精确匹配；该合法文档的 `grant_types` 包含 `authorization_code`、`refresh_token` 和额外的 `urn:ietf:params:oauth:grant-type:jwt-bearer`。已发行代码 `internal/mcpserver/oauth_client_auth.go` 误用 DCR 的 Grant 严格允许列表处理 CIMD，导致合法 Client 在进入 Web 同意前被拒绝。此问题不是生产用户密码、Redirect 或 MCP Resource 配置错误。
+- **与 Nexum 的协议合同一致**：对照 Nexum 当前 `docs/design/mcp-oauth-grants.md`、`internal/mcpauth/client.go` 和 `internal/mcpauth/handler.go`：CIMD 若声明非空 `grant_types`，只要求包含当前浏览器流程所需的 `authorization_code`；额外声明不意味着服务器实现新 Grant。空数组与省略字段采用 Nexum 相同的默认行为。DCR 注册仍只允许 `authorization_code` 和 `refresh_token`；Token Endpoint 对未知 `grant_type` 返回 `unsupported_grant_type`。KG OS D128 已批准的 HTTPS/TLS + 不按 IP 网段禁止出站合同继续有效，不复制 Nexum 的 SSRF IP 限制。
+- **具体代码与负例**：`internal/mcpserver/oauth_client_auth.go` 只调整 CIMD Grant 能力判断；不修改公开 Client ID 语义、精确 Redirect/PKCE、JWKS/RS256、Scope、Token 实际授权集合、用户登录同意、OAuth 存储或数据库 schema。`internal/mcpserver/oauth_phase36_test.go` 验证真实 ChatGPT 字段形状 + JWT Bearer 附加声明可获得浏览器待授权请求、JWT Bearer 兑换仍被拒绝；`refresh_token` only、JWT Bearer only 仍被拒绝；`grant_types` 未声明或空数组按 Nexum 默认可申请 `authorization_code`；DCR 附加 Grant 继续被拒绝。保留并实测 `internal/mcpserver/oauth_phase17_security_test.go` 已有的有界 SQLite 代码容量测试时间基线，未放松其容量断言。
+- **Mac 定向功能与竞态**：Node **24.15.0**、pnpm **10.34.5**、Go **1.27.4**、Lithograph 正式 **v0.3.7**。实际 `go test -tags=sqlite_fts5 -run '^TestPhase36' -count=1 -v ./internal/mcpserver ./internal/mcpoauth` **exit 0**；新旧 CIMD 正反规则三组测试用 `go test -race -tags=sqlite_fts5 -count=3` **exit 0**。完整两个包的 `go test -race -tags=sqlite_fts5 ./internal/mcpserver ./internal/mcpoauth -count=1` **exit 0**，没有已观察到的 Race。
+- **Mac 完整质量与前端验收**：同一工作树完整 `pnpm validate` **exit 0**，经过冻结依赖、MCP 文档、构建、Go 全仓 Race、全仓 staticcheck、Go 语句覆盖率 **90.2% ≥ 90%**、Go 漏洞扫描无已知漏洞、Vitest **95/95** 个测试文件 / **932** 项测试、TypeScript 分支覆盖率 **90.22% ≥ 90%**、MCP Tool 合同、Playwright **85/85**、类型/格式、重复代码、许可证、安全和 diff 门禁。npm 审计 **14 moderate / 4 low**、无 High/Critical，仍为非阻断依赖风险；不宣称零漏洞。
+- **OpenClaw Linux amd64 独立 Docker 与 OAuth/SDK**：仅通过 Nexum 在 `/data/apps/KgosDev/validation/phase36-cimd-20261115` 创建隔离源码目录，同当前 Mac 改动的 OAuth、测试和 `Dockerfile.unified` SHA-256 一致。官方 `Dockerfile.unified` + 发行固定的 Lithograph v0.3.7 和 Go 1.27.4 完成正式 Linux amd64 构建，候选镜像 `kgos-phase36-cimd-20261115:local`；使用脚本原生支持的 `KGOS_UNIFIED_DOCKER_SMOKE_NETWORK=host`、独立端口 **41871**、**1 GiB/no-swap** 与测试临时 Volume 的 `scripts/mcp-unified-docker-smoke.mjs` **exit 0**：31/31 SDK 方法、Web/API/MCP、真实 Go `kgosd`、非 root/无 Node.js Runtime、OAuth 重启/Refresh/Revoke 与持久化均通过。首次使用默认 bridge 失败发生在 Docker 连接 veth 的阶段（宿主 docker0 缺失），没有进入应用验收；未改 Docker Daemon 或长期 Dev，后改用脚本既有 host-network 路径成功，并确认 `kgos-dev-mcp-1` 仍为 healthy。**这一结果不是当前正式 Release、生产部署或真实 ChatGPT/Muse 宿主交互。**
+- **Review/关闭界限**：P36-01～05 在代码和可控的 Go/Web/Docker 集成范围内没有新的验收阻断项；保持旧 Scope 的历史 Access 到期、旧 Refresh 不能静默扩权、DCR 已注册 ID 绑定与失败 fail-closed、安全的出站 HTTPS/回调精确性等既有合同。由于源码仍是未提交工作树，本节**不声称**有对应精确 Git SHA 的公开 CI；`v0.3.21` 生产仍含本次已复现的 CIMD Bug，不可将本地修复视为已发布。完整 Phase 36 还要求当前源码公开 CI 与真实 ChatGPT/Muse 各自的 Discovery、显式同意、Token、Tool、重连与撤销证据；未实际完成前保持 `in_progress`，不修改 Knowledge、不伪称真实 Host 通过。

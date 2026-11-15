@@ -65,6 +65,27 @@ func (d oauthClientDocument) allows(method string) bool {
 	return false
 }
 
+// A CIMD grant_types list describes the grants the client can use; it does
+// not negotiate or enable grants on this authorization server. KG OS starts
+// browser authorization with authorization_code, so require that capability
+// when the list is present, but do not reject unrelated capabilities the
+// client also declares (for example JWT bearer). The token endpoint remains
+// the authority for the grants KG OS actually implements. DCR registration
+// intentionally keeps its stricter server-owned allowlist.
+func cimdSupportsAuthorizationCode(grantTypes []string) bool {
+	if len(grantTypes) == 0 {
+		// Match Nexum's CIMD behavior: absent and empty grant_types both
+		// use the default authorization_code capability.
+		return true
+	}
+	for _, grantType := range grantTypes {
+		if grantType == "authorization_code" {
+			return true
+		}
+	}
+	return false
+}
+
 type oauthClientCacheEntry struct {
 	document               oauthClientDocument
 	freshUntil, staleUntil time.Time
@@ -221,7 +242,7 @@ func (a *oauthClientAuthenticator) fetchClient(ctx context.Context, clientID str
 			return oauthClientDocument{}, errOAuthInvalidClient
 		}
 	}
-	if !oauthOnlyAllowed(document.GrantTypes, "authorization_code", "refresh_token") ||
+	if !cimdSupportsAuthorizationCode(document.GrantTypes) ||
 		!oauthOnlyAllowed(document.ResponseTypes, "code") ||
 		(document.ClientURI != "" && !validOAuthClientURI(document.ClientURI)) {
 		return oauthClientDocument{}, errOAuthInvalidClient
