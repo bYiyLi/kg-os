@@ -1309,6 +1309,8 @@ CLI / SDK / Web / Skill (TypeScript / npm)
 
 ### D127 通用 MCP OAuth 客户端身份与授权（2026-11-07）
 
+> 2026-11-30：[D129](#d129-oauth-long-lived-recovery) 定向替换本决定的 Access/Refresh 生命周期与 D124 的刷新重试窗口，其余协议及迁移边界保持有效。
+
 - **问题与用户决定**：实际接入 Muse 时，KG OS 当前的 ChatGPT 专属 Client ID 和回调允许列表阻碍标准 MCP OAuth 客户端授权，跳过授权又会被正常的 MCP Bearer 校验拒绝。用户要求参考 Nexum 设计与源码，将 KG OS 升级为 **Host-neutral MCP OAuth**；先写设计与新的开发计划并审查，不在本轮实现代码。
 - **对外协议一致**：用户进一步确认 KG OS 与 Nexum 的**外部 MCP OAuth 协议及生命周期可以直接保持一致**，差别主要是服务端用户身份与业务授权映射。Discovery、CIMD、DCR、PKCE、Token/Refresh、Bearer 错误及 Host 恢复行为以 Nexum 实际代码和 MCP/OAuth 规范为目标基线；不为 KG OS 引入厂商白名单、专用 OAuth 方言或额外的客户端操作流程。
 - **身份与注册**：按 MCP 2026-07-28，Client ID Metadata Document（CIMD）优先，RFC 7591 Dynamic Client Registration（DCR）兼容。CIMD 接受经严格 HTTPS 文档、精确 Client ID/redirect 验证的公开客户端；DCR 在 `/oauth/register` 注册受限公共客户端，HTTPS/本机 Loopback 回调精确匹配，**兼容可选 `application_type=web/native`，但不强制提供且不以其放宽或收紧 Loopback 校验**。不使用 Client Secret、静态手工 Host 配置或自动同意；DCR 名称不等于经认证的品牌。
@@ -1324,3 +1326,12 @@ CLI / SDK / Web / Skill (TypeScript / npm)
 - **原因与决定**：KG OS Prod v0.3.18 使用 ChatGPT CIMD 时，运行网络可把 `chatgpt.com` DNS 解析为保留网段 Fake-IP，原 D127 的公网 IP 过滤拒绝正常的 OAuth 元数据验证。用户明确决定移除 MCP OAuth CIMD/JWKS 的 SSRF 目的地址限制，不再按目标 DNS/IP 属于公有、私有、回环或保留网段拒绝请求。
 - **保留边界**：只接受有效 HTTPS URI，继续验证 TLS/代理证书、Client ID 文档身份、redirect 精确匹配、JWKS 签名及 OAuth Code/PKCE/Scope/Resource；不跟随重定向，维持超时、响应大小、并发与有界缓存。此调整不取消 DCR 回调规则、注册来源限流、Instance 身份或 MCP/API 权限。
 - **取舍与风险**：放弃 IP 类别过滤意味着恶意客户端能够让服务端尝试访问可路由的内网 HTTPS 地址，存在 SSRF/内部网络探测风险；不在 KG OS 加例外白名单或以 Host 名称特判替代过滤。生产服务器网络隔离由部署者负责。此决定**只定向替换 D127 对 CIMD/JWKS 出站 DNS/IP 公网校验及相关阻断验收的要求**，不改写历史发布/验收事实；当前行为由 [MCP](mcp.md#host-neutral-mcp-oauth) 维护，实施与验收由 [Phase 36](../development/phases/36-host-neutral-mcp-oauth.md) 维护。
+
+<a id="d129-oauth-long-lived-recovery"></a>
+
+### D129 MCP OAuth 长效授权与刷新恢复（2026-11-30）
+
+- **依据**：生产 FRP 日志出现连接超时及重连，OAuth 日志出现 `invalid_grant/replay` 和 `revoked`；完整客户端请求归属及因果关系尚未证实。用户明确选择延长凭证生命周期和安全重试窗口，减少长期连接的刷新频率并提高对短暂网络故障的容错能力。
+- **决定**：以 [MCP 长期连接与刷新恢复](mcp.md#oauth-长期连接与刷新恢复) 为唯一行为真源。定向替换 D127 的 Access/Refresh 参数以及 D124 的两个重试窗口；不要求 Nexum 同步采用 KG OS 时间参数。保留原有签名时效、身份/Scope/Resource 绑定、轮换、撤销、公开客户端严格一次性消费及容量保护。
+- **取舍**：更长的 Bearer 生命周期增加泄露后的潜在使用时间，较长的内存回执保留时间增加占用；用户接受长效授权取舍。回执仅在原固定窗口内返回当前且未撤销的同一代凭证，提示时间扣除已过去时间，不把重复请求变成延期或重新签发。无需持久化原始凭证、迁移数据库、放宽 JWT 时效或增加配置层。
+- **验收**：沿用 [Phase 36](../development/phases/36-host-neutral-mcp-oauth.md)，使用可控时钟验证首次签发、滚动续期、准确过期、旧凭证原期限、签名重试窗口边界、撤销/并发及拒绝公开客户端重放；真实网络/Host 恢复及发行部署分别验收。

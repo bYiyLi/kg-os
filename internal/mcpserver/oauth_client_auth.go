@@ -22,7 +22,7 @@ const (
 	oauthClientStaleTTL       = time.Hour
 	oauthAssertionSkew        = 30 * time.Second
 	oauthAssertionLifetime    = 5 * time.Minute
-	oauthAssertionRetryGrace  = 10 * time.Second
+	oauthAssertionRetryGrace  = 50 * time.Second
 	oauthAssertionReplayLimit = 4096
 	oauthClientCacheLimit     = 128
 	oauthClientFetchLimit     = 8

@@ -350,17 +350,17 @@ func lockOAuthDatabase(t *testing.T, path, mode string) (*sql.DB, *sql.Tx) {
 	return db, tx
 }
 
-func TestOAuthAccessLifetimeIs15MinutesForIssuanceAndRefresh(t *testing.T) {
+func TestOAuthAccessLifetimeIsFiveDaysForIssuanceAndRefresh(t *testing.T) {
 	f := newOAuthFixture(t)
 	issued := time.Date(2026, time.November, 4, 0, 0, 0, 123, time.UTC)
 	f.broker.now = func() time.Time { return issued }
 	grant := f.grant(nil)
-	if grant["expires_in"] != float64(840) {
-		t.Fatalf("authorization-code response did not preserve one-minute refresh margin: %#v", grant)
+	if grant["expires_in"] != float64(431700) {
+		t.Fatalf("authorization-code response did not preserve five-minute refresh margin: %#v", grant)
 	}
 	checkLifetime := func(token string, created time.Time) {
 		t.Helper()
-		for _, elapsed := range []time.Duration{time.Minute + time.Second, 15*time.Minute - time.Nanosecond, 15 * time.Minute} {
+		for _, elapsed := range []time.Duration{24 * time.Hour, 5*24*time.Hour - time.Nanosecond, 5 * 24 * time.Hour} {
 			at := created.Add(elapsed)
 			f.broker.now = func() time.Time { return at }
 			request, err := http.NewRequest(http.MethodGet, f.server.URL+"/mcp", nil)
@@ -375,7 +375,7 @@ func TestOAuthAccessLifetimeIs15MinutesForIssuanceAndRefresh(t *testing.T) {
 			challenge := response.Header.Get("WWW-Authenticate")
 			response.Body.Close()
 			want := http.StatusMethodNotAllowed
-			if elapsed == 15*time.Minute {
+			if elapsed == 5*24*time.Hour {
 				want = http.StatusUnauthorized
 			}
 			if response.StatusCode != want {
@@ -387,7 +387,7 @@ func TestOAuthAccessLifetimeIs15MinutesForIssuanceAndRefresh(t *testing.T) {
 		}
 	}
 	checkLifetime(grant["access_token"].(string), issued)
-	renewedAt := issued.Add(15 * time.Minute)
+	renewedAt := issued.Add(5 * 24 * time.Hour)
 	f.broker.now = func() time.Time { return renewedAt }
 	response := f.postForm("/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {oauthTestClient}, "resource": {f.server.URL + "/mcp"},
@@ -397,8 +397,60 @@ func TestOAuthAccessLifetimeIs15MinutesForIssuanceAndRefresh(t *testing.T) {
 		t.Fatalf("refresh after access expiry: %d", response.StatusCode)
 	}
 	renewed := parseOAuthJSON(t, response)
-	if renewed["expires_in"] != float64(840) {
-		t.Fatalf("refresh response did not preserve one-minute refresh margin: %#v", renewed)
+	if renewed["expires_in"] != float64(431700) {
+		t.Fatalf("refresh response did not preserve five-minute refresh margin: %#v", renewed)
 	}
 	checkLifetime(renewed["access_token"].(string), renewedAt)
+}
+
+func TestOAuthLongLivedUpgradePreservesIssuedDeadlines(t *testing.T) {
+	f := newOAuthFixture(t)
+	base := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	now := base
+	f.broker.now = func() time.Time { return now }
+	access, refresh := f.seedPairWithLifetimes("old-policy", base, 15*time.Minute, 30*24*time.Hour)
+	_, expiredRefresh := f.seedPairWithLifetimes("old-policy-idle", base, 15*time.Minute, 30*24*time.Hour)
+
+	now = base.Add(15*time.Minute - time.Nanosecond)
+	if !f.service.authorized("Bearer " + access) {
+		t.Fatal("existing Access expired before its original deadline")
+	}
+	now = base.Add(15 * time.Minute)
+	if f.service.authorized("Bearer " + access) {
+		t.Fatal("existing Access deadline was silently extended")
+	}
+	rotate := func(token string) *http.Response {
+		t.Helper()
+		return f.postForm("/oauth/token", url.Values{
+			"grant_type": {"refresh_token"}, "client_id": {oauthTestClient},
+			"resource": {f.server.URL + "/mcp"}, "refresh_token": {token},
+		}, "")
+	}
+	rotatedAt := base.Add(30*24*time.Hour - time.Second)
+	now = rotatedAt
+	response := rotate(refresh)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("still-valid existing Refresh did not upgrade on rotation: %d", response.StatusCode)
+	}
+	pair := parseOAuthJSON(t, response)
+	if pair["expires_in"] != float64(431700) {
+		t.Fatalf("rotation did not use the new lifetime: %v", pair["expires_in"])
+	}
+	_, newIdleRefresh := f.seedPair("new-policy-idle", rotatedAt)
+	now = base.Add(30 * 24 * time.Hour)
+	response = rotate(expiredRefresh)
+	if response.StatusCode != http.StatusBadRequest || parseOAuthJSON(t, response)["error"] != "invalid_grant" {
+		t.Fatal("existing idle Refresh deadline was silently extended")
+	}
+	now = rotatedAt.Add(150*24*time.Hour - time.Nanosecond)
+	response = rotate(pair["refresh_token"].(string))
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("new Refresh expired before its 150-day rolling deadline: %d", response.StatusCode)
+	}
+	response.Body.Close()
+	now = rotatedAt.Add(150 * 24 * time.Hour)
+	response = rotate(newIdleRefresh)
+	if response.StatusCode != http.StatusBadRequest || parseOAuthJSON(t, response)["error"] != "invalid_grant" {
+		t.Fatal("new Refresh accepted at its hard idle deadline")
+	}
 }

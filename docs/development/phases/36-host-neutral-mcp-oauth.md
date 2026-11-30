@@ -8,7 +8,7 @@
 
 让 ChatGPT、Muse 及其他实现标准 MCP OAuth 的 Host/Client，无需 KG OS 为每个 Host 增加域名白名单即可完成 Discovery → Client Identity → 现有 Web 显式同意 → Token → MCP 调用。解决当前 `chatgpt.com` 专属 CIMD/redirect 校验导致的第三方授权失败。
 
-设计真源为 [MCP 通用 OAuth](../../design/mcp.md#host-neutral-mcp-oauth)，[Web 连接授权交互](../../design/web.md#连接认证与恢复) 和 [Runtime OAuth 存储](../../design/runtime.md#持久-mcp-oauth-授权) 仅拥有各自的展示、文件生命周期边界；[D127](../../design/decisions.md#d127-host-neutral-mcp-oauth) 定向替换 D95/D124 的 ChatGPT 限制及旧 Scope/Access 生命周期。仍保留 [D95](../../design/decisions.md#d95-unified-mcp-web-authorization)、[D124](../../design/decisions.md#d124-mcp-resilience) 的单 Instance、Web Session、OAuth 凭证隔离、独立存储、Refresh 30 天轮换和撤销/故障恢复；**新 Scope、Access/Code 有效期以 Nexum 基线为目标**。
+设计真源为 [MCP 通用 OAuth](../../design/mcp.md#host-neutral-mcp-oauth)，[Web 连接授权交互](../../design/web.md#连接认证与恢复) 和 [Runtime OAuth 存储](../../design/runtime.md#持久-mcp-oauth-授权) 仅拥有各自的展示、文件生命周期边界；[D127](../../design/decisions.md#d127-host-neutral-mcp-oauth) 定向替换 D95/D124 的 ChatGPT 限制及旧 Scope/Access 生命周期。仍保留 [D95](../../design/decisions.md#d95-unified-mcp-web-authorization)、[D124](../../design/decisions.md#d124-mcp-resilience) 的单 Instance、Web Session、OAuth 凭证隔离、独立存储、Refresh 轮换和撤销/故障恢复；**新 Scope、Code 仍以 Nexum 协议为基线**。2026-11-30 用户确认 [D129](../../design/decisions.md#d129-oauth-long-lived-recovery)，定向替换 Access/Refresh 期限和签名重试窗口；历史 15 分钟/30 天验收记录保持原样。
 
 **非目标**：不实施细粒度知识权限、多用户/Agent Grant、OIDC 登录重构、连接管理页面、通用 API Token、Lithograph/Kernel 变更、MCP Tool 变更、独立授权服务或新的配置系统。Nexum 的 Agent 授权、套餐/配额与独立多用户模型不得移植。
 
@@ -28,15 +28,15 @@
 | P36-02 通用 CIMD 出站与身份 | 取消 ChatGPT 专属域名限制；严格 HTTPS 元数据身份和 redirect 精确匹配；不按 DNS/IP 类型拦截元数据及 JWKS 访问，保留超时/容量/不跟随重定向与有界缓存 | ChatGPT、其他 HTTPS CIMD 和代理 Fake-IP DNS 能进入身份校验；非法 Client ID、回调不匹配、HTTP 降级、重定向、超时和超大响应仍被拒绝；实际错误分类准确 |
 | P36-03 DCR 与 SQLite | `POST /oauth/register` RFC 7591 公共客户端，`none`/PKCE，HTTPS 或合法本机回调，注册元数据和不可猜测 ID 持久化在现有 OAuth SQLite，受限额保护 | 201 返回标准注册字段但不返回 `client_secret`；重启后相同 ID 可授权/刷新；兼容可选 `application_type=web/native` 且不要求提供，无类型声明的合法 Loopback 成功，非法/滥用请求 400/429/503 |
 | P36-04 现有 Web 授权与 Token 接合 | 复用 `/?mcp_authorization=<request_id>`、`GET /oauth/request`、`POST /oauth/decision`；使用服务端已解析的 Client 名称/来源/回调主机显示，不再硬编码 ChatGPT | 已登录/未登录均正常弹出，完整读写与本机回调风险清晰；Approve/Deny/过期/重复/伪造/CSRF 场景正确，外部 Client 无法取得 Instance Token 或普通 API 权限 |
-| P36-05 新 Scope/生命周期、旧连接迁移和跨客户端 | `mcp` / `mcp offline_access`、Code 5 分钟、Access 15 分钟硬过期/`expires_in=840`、Refresh 滚动 30 天，沿用 `private_key_jwt`、根凭证/issuer/resource 绑定与撤销；旧 `kgos:access` Access 按原过期，旧 Refresh 需标准重授权 | 新旧 Scope 的 Token/Refresh 不互相升级或扩权，已签发 Access 不被延长；真实 ChatGPT/Muse DCR/CIMD 连接、自动提前刷新、一次性重新授权、MCP Tool/重连/撤销有各自证据，不以模拟测试代替真实客户端 |
+| P36-05 新 Scope/生命周期、旧连接迁移和跨客户端 | `mcp` / `mcp offline_access`、Code 5 分钟、Access 5 天硬过期/`expires_in=431700`、Refresh 滚动 150 天、签名 pair 25 分钟/相同签名 50 秒（D129），沿用 `private_key_jwt`、根凭证/issuer/resource 绑定与撤销；旧 `kgos:access` Access 按原过期，旧 Refresh 需标准重授权 | 新旧 Scope 的 Token/Refresh 不互相升级或扩权，已签发 Access 不被延长；真实 ChatGPT/Muse DCR/CIMD 连接、自动提前刷新、一次性重新授权、MCP Tool/重连/撤销有各自证据，不以模拟测试代替真实客户端 |
 
 ## 实施顺序
 
 1. **现状锁定**：检查当前 schema v1、`oauthBroker`、`oauthClientAuthenticator`、Web 认证契约、现存安全/负例测试和同事未提交改动；记录受影响公共路径及升级前既有 Family。无有效证据不得改写当前实现状态。
 2. **CIMD 出站与身份**：验证通用 CIMD ID/redirect、HTTPS 和 TLS 校验，元数据/JWKS 读取不做目的 IP/保留网段过滤；为 Fake-IP、无重定向、超时和错误分类建立回归，保留已实现的公开客户端身份校验。
 3. **DCR 最小持久化**：在 `mcpoauth.Store` 内以事务从 schema v1 升级到 v2，添加唯一必要的 DCR Client 表/查询/容量限制，保留旧 Family/Code/Token 和绑定。注册/读取不复用用户 Knowledge 图数据库；失败 fail closed，不删库重建。新增 `/oauth/register`，metadata 只在真实路由实现后宣告。
-4. **浏览器与 Token 接合**：认证请求解析保存可信 Client 展示快照/回调信息；旧 Web 弹窗显示验证过的域名与权限、Loopback 警示；token/refresh/revoke 对 DCR `none` 与 CIMD `none/private_key_jwt` 采取现有方法绑定及缓存规则。改为 Nexum 一致的新 Scope、Code/Access/Refresh 有效期，针对旧 Scope 的 Refresh 要求显式重新授权，不另建一份 Grant 模型。
-5. **兼容性与发布准备**：运行定向 Go/race/安全测试与 Web 单测/E2E，检查其它同学的并行改动；Mac 完整 `pnpm validate`、OpenClaw Linux amd64 隔离 Docker/重启/31 SDK、公开 CI、真实 ChatGPT 和 Muse 分别取证。**验收包括旧 Family 持久化、24 小时旧 Access 原到期、新 Access 15 分钟实际硬过期/14 分钟提示、旧 Refresh 重新授权及新 Refresh 连续轮换**；真实 Host 对 `invalid_grant` 不能恢复时据实调整迁移策略。若实测揭示客户端协议差异，先回读当前真源并最小修订，不增加 Host 特例。
+4. **浏览器与 Token 接合**：认证请求解析保存可信 Client 展示快照/回调信息；旧 Web 弹窗显示验证过的域名与权限、Loopback 警示；token/refresh/revoke 对 DCR `none` 与 CIMD `none/private_key_jwt` 采取现有方法绑定及缓存规则。采用 Nexum 兼容的新 Scope、Code 及 D129 定义的 Access/Refresh 有效期，针对旧 Scope 的 Refresh 要求显式重新授权，不另建一份 Grant 模型。
+5. **兼容性与发布准备**：运行定向 Go/race/安全测试与 Web 单测/E2E，检查其它同学的并行改动；Mac 完整 `pnpm validate`、OpenClaw Linux amd64 隔离 Docker/重启/31 SDK、公开 CI、真实 ChatGPT 和 Muse 分别取证。**验收包括旧 Family 持久化、24 小时旧 Access 原到期、新 Access 5 天实际硬过期/提前 5 分钟提示、旧 Refresh 重新授权及新 Refresh 连续轮换**；真实 Host 对 `invalid_grant` 不能恢复时据实调整迁移策略。若实测揭示客户端协议差异，先回读当前真源并最小修订，不增加 Host 特例。
 
 ## 对抗性验收矩阵
 
@@ -48,9 +48,9 @@
 | metadata/JWKS 解析到私网、保留网段、代理 Fake-IP，及 HTTPS 代理；HTTP 降级、重定向、无效证书、伪造 Client | 允许前者进入 HTTPS 证书及身份校验，不因 IP 类型拦截；后者仍拒绝；明确错误/暂时错误按事实分类 |
 | DCR 非法 scheme/userinfo/fragment、通配回调、secret auth、超限请求、泛滥注册 | 拒绝；无授权副作用；容量/速率告警不暴露私有值 |
 | 未登录、CSRF、伪造授权请求 ID、重复提交、拒绝授权、Code/PKCE 错误、未验证回调 | 不发有效 Token，不开放重定向，不泄露凭证 |
-| 老 SQLite v1 → v2、升级前 ChatGPT Family、重启、并发注册、事务失败、损坏数据库、schema 不兼容、根凭证/issuer 轮换 | 旧 Access 在原到期前可验证、旧 Refresh 不自动升为新 `mcp` Scope；新授权签发 15 分钟 Access，旧 DCR Client ID 不能跨 issuer/根凭证继续生效；失败返回 503，不清空库，明确回退限制 |
-| 旧 Scope 的 `invalid_grant`、新 `mcp` Scope 的 14 分钟刷新、15 分钟硬过期、连续 30 天 Refresh rotation | 老 Host 能按标准路径重新授权，新 Host 实际在到期前刷新；无无声扩权/延长旧 Token/强制重复登录 |
-| DCR/CIMD Refresh 重放、私钥签名异常、临时 JWKS 不可用、Revoke 与 Refresh 并发 | D124 生命周期与公私客户端不同重试语义保持，撤销不复活 Family |
+| 老 SQLite v1 → v2、升级前 ChatGPT Family、重启、并发注册、事务失败、损坏数据库、schema 不兼容、根凭证/issuer 轮换 | 旧 Access 在原到期前可验证、旧 Refresh 不自动升为新 `mcp` Scope；新授权签发 5 天 Access，旧 DCR Client ID 不能跨 issuer/根凭证继续生效；失败返回 503，不清空库，明确回退限制 |
+| 旧 Scope 的 `invalid_grant`、新 `mcp` Scope 的提前 5 分钟刷新、5 天硬过期、150 天滚动 Refresh rotation | 老 Host 能按标准路径重新授权，新 Host 实际在到期前刷新；无无声扩权/延长旧 Token/强制重复登录 |
+| DCR/CIMD Refresh 重放、私钥签名异常、临时 JWKS 不可用、Revoke 与 Refresh 并发 | D129 25 分钟 pair / 50 秒相同签名固定窗口边界、原 assertion 有效期、剩余刷新提示与容量保护；公私客户端不同重试语义保持，撤销不复活 Family |
 | Bearer 与 OAuth Token 分离；`/api/v1/*`、`/mcp`、未初始化与异常 Origin | 既有身份、权限、Boot Guard、401/403/503 边界不退化 |
 
 ## 完成标准与证据边界
@@ -113,3 +113,10 @@
 - **正式 Release 与独立制品验真**：[正式 Release Run 43670810850](https://github.com/bYiyLi/kg-releases/actions/runs/43670810850) `success`，公开 [KG OS v0.3.22](https://github.com/bYiyLi/kg-releases/releases/tag/v0.3.22) 已标记 `Latest`，非草稿/非预发布；独立下载六份 Release 资产并逐项核对其 SHA-256 与公布大小，八 Skill 的 `kgos-plugin-v0.3.22.zip` 中 Manifest 的版本为 `0.3.22`，内嵌 `INSTALL.md` 与同版发布安装指南字节一致，中英文指南的校验文件正确。发行 Provenance 记载 `revision=3b4189030ca8e8db3141df2dfb883653b64f3dcb`、`version=0.3.22`、`platform=linux/amd64` 和原始候选 CI Run；以上均已实际回读。
 - **匿名 GHCR 身份验证**：经 Nexum 的 OpenClaw 远程 Linux 主机，未登录 GHCR 私有账户，通过公开 Token endpoint 取得匿名只读 Pull 身份，拉取 `ghcr.io/byiyli/kgos:v0.3.22` 的 OCI Manifest 与 Config Blob，逐字节计算的 Manifest 摘要为 `sha256:ab21fd3a24ba80cd0f71bde273f3d685d2f8daa020e3398f2e455ff4c7836f46`；Config/平台标识为 `linux/amd64`、版本标签 `v0.3.22`，源码修订标签精确对应 `3b4189030ca8e8db3141df2dfb883653b64f3dcb`。这是发行镜像的真实匿名访问/身份验证，不等于在生产部署。
 - **保留的真实 Host 验收缺口**：本次 OAuth Go、Web Playwright、OpenClaw 隔离容器和公开 CI 自动化均为可控测试；**尚未在用户真实 ChatGPT 与 Muse 客户端分别完成** Discovery → 登录 → 显式同意 → Code/Token → Tool → Refresh → 重连 → Revoke 的完整交互核验，也未证明已有旧 Scope 的 ChatGPT 连接在 v0.3.22 实际部署后自动恢复。生产环境在本轮**没有升级**；已确认的旧 v0.3.21 `invalid_client` Bug 不会因为新版本发布而自动消失。本 Phase 在真实宿主证据补齐并完成最后一轮 Review 前仍必须保持 `in_progress`，不把发布或模拟测试冒充该验收。
+
+### 2026-11-30 D129 长效授权参数增量优化
+
+- 用户确认 [D129](../../design/decisions.md#d129-oauth-long-lived-recovery) 的五项参数；在 Mac KGOS `main@e5ddce7` 未提交工作树完成参数、固定窗口、同一 pair 剩余 `expires_in` 计算及内置指南、Smoke 断言同步。不改变旧凭证的存储到期时间、Scope/资源/认证方法绑定、公开客户端轮换、JWT 自身有效期、撤销或容量上限。
+- 最终改动的 `go test -race -tags=sqlite_fts5 -count=1 ./internal/mcpserver ./internal/mcpoauth ./internal/runtime` 三包通过（29.970 / 3.423 / 2.502 秒），同范围 `go vet` 通过。九个具名回归用例全部实际执行并通过，覆盖新 Access/Refresh 期限、旧期限、JWT 有效性、重试边界及剩余提示、并发刷新、撤销和重启。
+- 使用仓库固定 Node 24.15.0 / pnpm 10.34.5 生成并校验内置 MCP 文档（31 方法、76 类型、134 页）；Markdown、Smoke 脚本语法与格式、Git diff 检查通过。保留原有其他阶段工作树改动。
+- 本次只完成 D129 本地代码和定向验收，未执行新改动的全仓 Validate、OpenClaw Docker、公开 CI、真实 Host 网络故障矩阵、Commit/Push、Release 或生产部署。已发 v0.3.22 不包含本次工作树修改；Phase 36 保持 `in_progress`，不把模拟的安全刷新窗口等同于所有客户端均可恢复或 FRP 故障已修复。

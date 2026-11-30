@@ -27,14 +27,15 @@ const (
 	oauthOfflineScope         = "offline_access"
 	ticketLifetime            = 5 * time.Minute
 	codeLifetime              = 5 * time.Minute
-	accessLifetime            = 15 * time.Minute
-	accessRefreshHint         = accessLifetime - time.Minute
-	refreshLifetime           = 30 * 24 * time.Hour
+	accessLifetime            = 5 * 24 * time.Hour
+	accessRefreshMargin       = 5 * time.Minute
+	accessRefreshHint         = accessLifetime - accessRefreshMargin
+	refreshLifetime           = 150 * 24 * time.Hour
 	clientCacheLifetime       = 5 * time.Minute
 	maxPendingOAuth           = 128
 	maxOAuthTokens            = 256
 	maxClientDocumentBytes    = 64 << 10
-	oauthRefreshRetryLifetime = 30 * time.Second
+	oauthRefreshRetryLifetime = 25 * time.Minute
 	maxOAuthRefreshRetries    = 1024
 )
 
@@ -52,15 +53,18 @@ type oauthAuthorization struct {
 }
 
 type oauthTokenPair struct {
-	AccessToken  string
-	RefreshToken string
-	Scope        string
+	AccessToken     string
+	RefreshToken    string
+	Scope           string
+	accessExpiresAt time.Time
 }
 
-func (p oauthTokenPair) response() map[string]any {
+func (p oauthTokenPair) response(now time.Time) map[string]any {
+	// A delayed retry returns the original pair, not a new lifetime.
+	remaining := min(accessRefreshHint, max(0, p.accessExpiresAt.Sub(now)-accessRefreshMargin))
 	return map[string]any{
 		"access_token": p.AccessToken, "token_type": "Bearer",
-		"expires_in": int(accessRefreshHint / time.Second), "refresh_token": p.RefreshToken, "scope": p.Scope,
+		"expires_in": int(remaining / time.Second), "refresh_token": p.RefreshToken, "scope": p.Scope,
 	}
 }
 

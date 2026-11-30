@@ -289,7 +289,7 @@ func (o *oauthBroker) newPair(method string) (oauthTokenPair, mcpoauth.Tokens, e
 		return oauthTokenPair{}, mcpoauth.Tokens{}, err
 	}
 	now := o.now()
-	return oauthTokenPair{AccessToken: access, RefreshToken: refresh},
+	return oauthTokenPair{AccessToken: access, RefreshToken: refresh, accessExpiresAt: now.Add(accessLifetime)},
 		mcpoauth.Tokens{AccessHash: oauthHashString(access), RefreshHash: oauthHashString(refresh),
 			AccessExpiresAt: now.Add(accessLifetime), RefreshExpiresAt: now.Add(refreshLifetime), AuthMethod: method}, nil
 }
@@ -389,7 +389,7 @@ func (o *oauthBroker) issueToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pair.Scope = binding.Scope
-		oauthJSON(w, 200, pair.response())
+		oauthJSON(w, 200, pair.response(now))
 		return
 	}
 	refresh := onlyOAuthValue(form, "refresh_token")
@@ -427,7 +427,7 @@ func (o *oauthBroker) issueToken(w http.ResponseWriter, r *http.Request) {
 				oauthFailure(w, 400, "invalid_grant")
 				return
 			}
-			oauthJSON(w, 200, previous.pair.response())
+			oauthJSON(w, 200, previous.pair.response(now))
 			return
 		}
 		if len(o.retries) >= maxOAuthRefreshRetries {
@@ -467,7 +467,7 @@ func (o *oauthBroker) issueToken(w http.ResponseWriter, r *http.Request) {
 		o.retries[key] = oauthRefreshRetry{clientID: clientID, resource: binding.Resource, requestedScope: requestedScope,
 			pair: pair, binding: binding, expires: now.Add(oauthRefreshRetryLifetime)}
 	}
-	oauthJSON(w, 200, pair.response())
+	oauthJSON(w, 200, pair.response(now))
 }
 
 func (o *oauthBroker) revokeToken(w http.ResponseWriter, r *http.Request) {

@@ -122,7 +122,7 @@ func TestOAuthPrivateJWTAuthenticatesAndBoundsIdenticalRefreshAssertionRetry(t *
 	f := newOAuthAuthFixture(t)
 	endpoint := "https://kgos.example/oauth/token"
 	form := oauthSignedForm(f.signed(t, f.claims("first-assertion", endpoint), "first"))
-	for _, elapsed := range []time.Duration{0, 5 * time.Second} {
+	for _, elapsed := range []time.Duration{0, 49 * time.Second} {
 		f.now = f.now.Add(elapsed)
 		method, err := f.auth.Authenticate(context.Background(), oauthTestClient, endpoint, form, "")
 		if err != nil || method != oauthPrivateKeyJWT {
@@ -139,12 +139,29 @@ func TestOAuthPrivateJWTAuthenticatesAndBoundsIdenticalRefreshAssertionRetry(t *
 		t.Fatalf("assertion crossed scope: %v", err)
 	}
 	form.Del("scope")
-	f.now = f.now.Add(6 * time.Second)
+	f.now = f.now.Add(time.Second)
 	if _, err := f.auth.Authenticate(context.Background(), oauthTestClient, endpoint, form, ""); !errors.Is(err, errOAuthInvalidClient) {
 		t.Fatalf("assertion replay grace exceeded: %v", err)
 	}
 	if f.transport.count(oauthTestClient) != 1 || f.transport.count(oauthTestJWKS) != 1 {
 		t.Fatal("fresh metadata/keys unnecessarily fetched")
+	}
+}
+
+func TestOAuthIdenticalRefreshRetryStillRequiresValidAssertionTime(t *testing.T) {
+	f := newOAuthAuthFixture(t)
+	endpoint := "https://kgos.example/oauth/token"
+	claims := f.claims("short-lived-assertion", endpoint)
+	claims.Expiry = jwt.NewNumericDate(f.now.Add(5 * time.Second))
+	form := oauthSignedForm(f.signed(t, claims, "first"))
+	if _, err := f.auth.Authenticate(context.Background(), oauthTestClient, endpoint, form, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Even within the 50-second retry window, assertion expiry plus the
+	// existing clock skew is authoritative.
+	f.now = f.now.Add(36 * time.Second)
+	if _, err := f.auth.Authenticate(context.Background(), oauthTestClient, endpoint, form, ""); !errors.Is(err, errOAuthInvalidClient) {
+		t.Fatalf("retry accepted an expired assertion: %v", err)
 	}
 }
 

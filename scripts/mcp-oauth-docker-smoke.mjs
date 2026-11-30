@@ -45,7 +45,11 @@ function assertTokenPair(pair) {
     "OAuth fixture refresh token shape was invalid"
   );
   assert.equal(pair.token_type, "Bearer");
-  assert.equal(pair.expires_in, 840, "OAuth fixture did not advertise the 14-minute refresh hint");
+  assert.equal(
+    pair.expires_in,
+    431700,
+    "OAuth fixture did not advertise the five-day lifetime with a five-minute refresh margin"
+  );
   assert.equal(pair.scope, scope, "OAuth fixture lost its granted scope");
 }
 

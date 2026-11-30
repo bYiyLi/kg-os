@@ -163,14 +163,14 @@ kgosd --root <workspace-root> --host <address> --port <port>
 
 **对外协议复用原则（2026-11-07 用户进一步确认）**：KG OS **以 Nexum 当前已实现的外部 MCP OAuth 协议为直接兼容性基线**，不是只选择性借鉴 CIMD/DCR。相同的标准 MCP Client 不应为了接入 KG OS 而修改其 Discovery、客户端注册、授权请求、Code/PKCE、Token/Refresh、Bearer 错误恢复或回调处理逻辑。协议的 HTTP method、请求/响应字段、认证方法、metadata 声明、错误分类和安全校验均以 Nexum 对外行为及 MCP/OAuth 标准核对；不得凭 KG OS 产品名引入另一套 OAuth 方言、Host allowlist 或额外的客户端交互步骤。
 
-**唯一系统职责差异是授权主体和业务权限映射**：Nexum 的 Browser 用户登录和 Grant 指向 `ownerId + Agent set`；KG OS 使用现有 Web Instance 登录，在批准后将 OAuth Client 绑定到**当前 Instance 的 MCP 能力**，不需要多用户、Agent 选择或套餐权益。由服务端处理这段映射，客户端仍使用相同的 OAuth 交互。**MCP 授权 Scope 与 Token 有效期也以 Nexum 为目标基线**：`mcp` / `mcp offline_access`、Access 硬有效期 15 分钟、`expires_in=840`（14 分钟刷新提示）、Refresh 滚动 30 天。产品各自的 `resource` URL 和 MCP Tool 集仍由各自实际实例声明，不要求客户端编写 KG OS 专属适配。KG OS 已有 `/oauth/revoke` 继续作为标准兼容扩展，不因 Nexum 当前路由集不同而删除。
+**授权主体和业务权限映射各自独立**：Nexum 的 Browser 用户登录和 Grant 指向 `ownerId + Agent set`；KG OS 使用现有 Web Instance 登录，在批准后将 OAuth Client 绑定到**当前 Instance 的 MCP 能力**，不需要多用户、Agent 选择或套餐权益。由服务端处理这段映射，客户端仍使用相同的 OAuth 交互。**MCP 授权 Scope** 为 `mcp` / `mcp offline_access`；OAuth 协议继续兼容 Nexum，KG OS 的新签发凭证生命周期按 [D129](decisions.md#d129-oauth-long-lived-recovery) 单独确定，不再要求与 Nexum 时间参数一致。产品各自的 `resource` URL 和 MCP Tool 集仍由各自实际实例声明，不要求客户端编写 KG OS 专属适配。KG OS 已有 `/oauth/revoke` 继续作为标准兼容扩展，不因 Nexum 当前路由集不同而删除。
 
 本合同替换 [Phase 17](#单管理员-chatgpt-oauth-认证) 和 [D124](#mcp-对外健壮性合同) 中“只认可 ChatGPT 的 CIMD/redirect、不开放 DCR”、硬编码客户端名称、**旧 `kgos:access` Scope 以及 24 小时 Access 有效期**的现行目标；历史实现与验收记录仍如实保留。继续保留：
 
 - Runtime 现有单 Instance Token、`[server].public_origin`、Go `kgosd` 同进程服务 Web/API/MCP/OAuth、Web 登录与 CSRF 防护；不新增账号、独立授权页或 Instance 管理身份。
 - `/mcp` 仅接受可信调用方持有的 Instance Bearer 或显式同意后获得的 MCP OAuth Token；OAuth Token **永不**授予普通 `/api/v1/*`、Web Session 或根凭证的访问权。外部 Host 必须使用 OAuth，不把直接 Bearer 当作绕过同意的兼容方案。
 - 新 Scope `mcp` 仍代表该 Instance 的**完整 MCP 读写能力**（包括 `kgos_mutate`），`offline_access` 仅表示长期连接意图，不增加业务权限。按 Nexum 的兼容语义，仅请求 `mcp` 的客户端也可以获得 Refresh Token；Token 返回的 `scope` 必须是实际获批的规范化 Scope，不因刷新扩权。不增加细粒度 Scope、Agent 选择、多用户 Grant 或额外知识模型。
-- D124 已存在的独立 `.kgos/mcp-oauth.db`、凭证摘要、不透明 Token、Code 单次消费、PKCE S256、Refresh 滚动 30 天、签名重试/公开客户端严格轮换、撤销和故障分类仍作为基础能力。本阶段将**新签发** Access Token 统一改为 **15 分钟硬有效期，`expires_in=840`**；新的 Authorization Code 有效期对齐 Nexum 的 5 分钟。无需重新建设独立 Token 服务，也不保留 24 小时作为新 Token 配置选项。
+- D124 已存在的独立 `.kgos/mcp-oauth.db`、凭证摘要、不透明 Token、Code 单次消费、PKCE S256、Refresh 滚动续期、签名重试/公开客户端严格轮换、撤销和故障分类仍作为基础能力。Authorization Code 有效期保持 5 分钟。按 [D129](decisions.md#d129-oauth-long-lived-recovery)，新签发及成功轮换的 Access/Refresh 使用下文 [长期连接与刷新恢复](#oauth-长期连接与刷新恢复) 的时间合同；已签发凭证保留原到期时间，不需要新 Token 服务、配置项或数据库迁移。
 
 #### Discovery 与端点合同
 
@@ -215,7 +215,7 @@ DCR 作为 **MCP 2026-07-28 的兼容能力**，只提供 RFC 7591 公共客户�
 
 沿用独立 `.kgos/mcp-oauth.db`，只为 DCR 增加必要的 Client 注册记录（Client ID、展示字段、精确 callback URI 集合、创建时间）；CIMD 不重复复制成持久 Client Registry。Store 现有 schema `user_version=1`，实施时进行事务化的 **v1 → v2 增量迁移**，保留已有 `oauth_families`、`oauth_codes`、`oauth_tokens` 与其 issuer/resource/root fingerprint 绑定。对于根凭证指纹与 issuer 不变、仅持久元数据仍记录旧 Origin audience 的数据库，在同一事务中将 `oauth_metadata.resource` 更正为 `<issuer><MCP Path>`；**既有 Family/Code/Token 的 resource、Scope 与到期时间原样保留**。仅旧 Scope + 旧 Origin audience 的已签发 Access 可以按照原过期时间继续被验证，其他不匹配绑定仍拒绝。**DCR 注册同样属于当前 issuer 与 Instance 根凭证的绑定域**；issuer 或根凭证变化时不能把旧 DCR Client ID 当成新实例/新授权服务器的有效注册。根凭证更换导致旧授权失效的规则仍生效。
 
-**旧连接的有限迁移，不恢复旧 Scope 为新协议选项**：升级前签发的 `kgos:access` Access Token 可以继续按照其数据库中原有的硬到期时间使用（最长仍为原签发时的 24 小时），不会被缩短、延长或赋予普通 API 权限；新签发和新授权一律只使用 `mcp` Scope、15 分钟硬有效期和 840 秒刷新提示。旧 `kgos:access` Refresh Token 不能静默将 Scope 变为 `mcp`；要求现有 Host 通过标准 OAuth **重新授权一次**获取新 Family，旧 Refresh 的交换返回标准 `invalid_grant`，不可冒充服务器故障或自动扩权。升级时保留历史 Family/Token 记录以完成短期校验与安全迁移；不生成长寿命的旧 Scope 新凭证，最多在过渡窗口结束后按原存储清理规则回收。Phase 36 必须以真实 ChatGPT 重连验证 Host 能否对 `invalid_grant` 正确重新授权；如果不能，实施前依据实际证据优化过渡方案，不能把现有用户连接意外失效当作成功。
+**旧连接的有限迁移，不恢复旧 Scope 为新协议选项**：升级前签发的 `kgos:access` Access Token 可以继续按照其数据库中原有的硬到期时间使用（最长仍为原签发时的 24 小时），不会被缩短、延长或赋予普通 API 权限；新签发和新授权一律只使用 `mcp` Scope（可含 `offline_access`），期限遵循 [D129](decisions.md#d129-oauth-long-lived-recovery)。旧 `kgos:access` Refresh Token 不能静默将 Scope 变为 `mcp`；要求现有 Host 通过标准 OAuth **重新授权一次**获取新 Family，旧 Refresh 的交换返回标准 `invalid_grant`，不可冒充服务器故障或自动扩权。升级时保留历史 Family/Token 记录以完成短期校验与安全迁移；不生成长寿命的旧 Scope 新凭证，最多在过渡窗口结束后按原存储清理规则回收。Phase 36 必须以真实 ChatGPT 重连验证 Host 能否对 `invalid_grant` 正确重新授权；如果不能，实施前依据实际证据优化过渡方案，不能把现有用户连接意外失效当作成功。
 
 已批准授权继续使用现有 Family/Code/Token 模型，不新增独立 Grant 表、第二数据库、领域图节点或新身份层。DCR 注册存储拒绝/数据库损坏/迁移失败必须 **fail closed**，不得清库重建、退化到内存注册或绕过验证；注册/授权/刷新失败按 HTTP 400（非法客户端/参数）、401（无效 Bearer）、403（Origin/权限）、429（受限）、503（存储/出站暂时失败）分类，不能把暂时故障误报为永久 `invalid_client` 或有效授权撤销。Public Origin 未配置时沿用现有 OAuth 不可用与可信直接 Bearer 行为。
 
@@ -434,13 +434,15 @@ kgos_mutate 的失败均 retryable=false，执行后的错误提示先前写入�
 
 ### OAuth 长期连接与刷新恢复
 
-**当前实现与新目标的分界**：本小节中“仅 ChatGPT CIMD、不开通任意 CIMD/DCR”、`kgos:access` 及其 24 小时 Access / 86340 秒提示，是 [D124](decisions.md#d124-mcp-resilience) 已交付版本的历史合同；这些现行目标已由 [D127 通用 OAuth](#host-neutral-mcp-oauth) 定向替代。Phase 36 实施前旧实现仍实际存在；本小节其余存储、签名、刷新恢复、撤销与故障分类继续有效，不因目标更新提前宣称代码已迁移。
+**当前实现与新目标的分界**：本小节中“仅 ChatGPT CIMD、不开通任意 CIMD/DCR”、`kgos:access` 及其 24 小时 Access / 86340 秒提示，是 [D124](decisions.md#d124-mcp-resilience) 已交付版本的历史合同；这些现行目标已由 [D127 通用 OAuth](#host-neutral-mcp-oauth) 定向替代。Phase 36 的 15 分钟 Access、30 天 Refresh 及原重试窗口也由 [D129](decisions.md#d129-oauth-long-lived-recovery) 定向替换；其余存储、签名、刷新恢复、撤销与故障分类继续有效。历史合同不代表当前新签发参数。
 
 metadata 广告 offline_access，接受 kgos:access 与 kgos:access offline_access，按实际获批 scope 返回，兼容旧 scope 且刷新不能扩权。issuer/resource 地址保持当前合同。OAuth 数据库仅存高熵凭证 SHA-256 摘要、Code/PKCE binding、client/issuer/resource/scope、family/generation、消费/撤销及到期状态，不保存原始 Token、Code 或 assertion。父目录 0700、数据库与 journal 文件 0600，普通 SQLite 不加载图扩展。Code 消费与签发、Refresh 验证/消费/新签发均事务原子化；失败不提前销毁有效凭证。
 
 现有可信 ChatGPT CIMD 继续支持 none，并新增 private_key_jwt；不开放任意 CIMD/DCR。用成熟 go-jose/v4 路径验证 RS256、可信 JWKS/kid、iss/sub/aud/exp/iat/jti，family 绑定认证方法并拒绝降级。CIMD/JWKS 新鲜期 5 分钟，临时获取失败最多使用 1 小时内已验证缓存，未知 kid 或无可信缓存不放行。缓存、重放记录、持久状态均有固定硬上限，容量不足报暂时不可用，不淘汰有效授权。
 
-已验证 private_key_jwt 客户端对同旧 refresh/client/resource 提供 30 秒进程内幂等窗口，返回同一 Token pair；完全相同 assertion/request 允许 10 秒重试，其他重放拒绝。命中前仍验证 family 未撤销且 generation 当前。none 保持严格一次性轮换，确认已消费 refresh 重用后撤销对应 family，不误伤其他 family。若 commit 后响应丢失且服务立即重启，内存幂等回执无法恢复，仍可能需重新授权；不为此落盘原始 Token。
+**D129 长效授权参数**：新签发或成功轮换的 Access Token 硬有效期为 5 天，提前刷新余量 5 分钟（首次返回 `expires_in=431700` 秒）；Refresh Token 成功轮换后滚动续期 150 天。已经签发的 Access/Refresh 保留数据库中的原到期时间；在原 Refresh 仍有效时成功轮换才使用新期限。Code、授权票据及 JWT assertion 自身有效期不变。
+
+已验证 private_key_jwt 客户端对同旧 refresh/client/resource/scope 提供 **25 分钟**进程内幂等窗口，返回同一 Token pair；完全相同且仍通过原签名/声明时效校验的 assertion/request 允许 **50 秒**重试，超过各自固定窗口或签名校验失败时按原安全合同拒绝。重试不延长窗口或凭证有效期；返回的 `expires_in` 扣除该 Access 已经过的时间及 5 分钟提前刷新余量，不再重复报告初始提示。命中前仍验证 family 未撤销且 generation 当前。none 保持严格一次性轮换，确认已消费 refresh 重用后撤销对应 family，不误伤其他 family。保持现有回执、重放缓存和存储容量上限；容量不足返回暂时不可用，不淘汰仍有效的回执。若 commit 后响应丢失且服务重启，内存幂等回执无法恢复，仍可能需重新授权；不为此落盘原始 Token。
 
 新增 RFC 7009 /oauth/revoke 并广告端点，复用客户端认证与 endpoint audience。所持 access/refresh（含已消费 refresh）可定位并事务撤销对应 family，清理其幂等缓存；未知、已过期或已撤销 Token 对外统一成功。撤销、刷新和幂等检查采用一致并发顺序，缓存不能复活授权。Web logout 不撤销 MCP family。
 

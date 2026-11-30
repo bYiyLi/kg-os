@@ -102,7 +102,7 @@ func TestPhase36DCRRegistrationBrowserApprovalAndRefreshAfterRestart(t *testing.
 		t.Fatalf("DCR code exchange: %d", token.StatusCode)
 	}
 	issued := parseOAuthJSON(t, token)
-	if issued["scope"] != "mcp offline_access" || issued["expires_in"] != float64(840) ||
+	if issued["scope"] != "mcp offline_access" || issued["expires_in"] != float64(431700) ||
 		!f.service.authorized("Bearer "+issued["access_token"].(string)) {
 		t.Fatalf("DCR token failed: %#v", issued)
 	}
@@ -126,7 +126,7 @@ func TestPhase36DCRRegistrationBrowserApprovalAndRefreshAfterRestart(t *testing.
 		t.Fatalf("DCR refresh after restart: %d", rotated.StatusCode)
 	}
 	renewed := parseOAuthJSON(t, rotated)
-	if renewed["scope"] != issued["scope"] || renewed["expires_in"] != float64(840) {
+	if renewed["scope"] != issued["scope"] || renewed["expires_in"] != float64(431700) {
 		t.Fatalf("DCR refresh scope/ttl changed: %#v", renewed)
 	}
 	revoke := f.postForm("/oauth/revoke", url.Values{

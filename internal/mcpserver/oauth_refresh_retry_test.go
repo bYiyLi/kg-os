@@ -76,7 +76,8 @@ func TestOAuthAuthenticatedRefreshRetriesReturnOnePairWithinBothWindows(t *testi
 		t.Fatalf("signed refresh: %d", response.StatusCode)
 	}
 	pair := parseOAuthJSON(t, response)
-	f.signing.now = f.signing.now.Add(5 * time.Second)
+	rotatedAt := f.signing.now
+	f.signing.now = rotatedAt.Add(49 * time.Second)
 	for index, retry := range []url.Values{form, f.refreshForm(t, old, "new-assertion-same-refresh")} {
 		response = f.postForm("/oauth/token", retry, "")
 		if response.StatusCode != http.StatusOK {
@@ -86,11 +87,21 @@ func TestOAuthAuthenticatedRefreshRetriesReturnOnePairWithinBothWindows(t *testi
 		if got["access_token"] != pair["access_token"] || got["refresh_token"] != pair["refresh_token"] {
 			t.Fatal("authenticated retry rotated a second time")
 		}
+		if got["expires_in"] != float64(431700-49) {
+			t.Fatalf("retry did not report remaining refresh hint: %v", got["expires_in"])
+		}
 	}
-	f.signing.now = f.signing.now.Add(6 * time.Second)
+	f.signing.now = rotatedAt.Add(50 * time.Second)
 	response = f.postForm("/oauth/token", form, "")
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("same assertion accepted after its retry window: %d", response.StatusCode)
+	}
+	response.Body.Close()
+	// The original assertion must expire independently of the pair window.
+	f.signing.now = rotatedAt.Add(25*time.Minute - time.Second)
+	response = f.postForm("/oauth/token", form, "")
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired assertion accepted in the pair recovery window: %d", response.StatusCode)
 	}
 	response.Body.Close()
 	response = f.postForm("/oauth/token", f.refreshForm(t, old, "fresh-assertion-in-pair-window"), "")
@@ -101,7 +112,10 @@ func TestOAuthAuthenticatedRefreshRetriesReturnOnePairWithinBothWindows(t *testi
 	if got["refresh_token"] != pair["refresh_token"] {
 		t.Fatal("pair window returned a different generation")
 	}
-	f.signing.now = f.signing.now.Add(20 * time.Second)
+	if got["access_token"] != pair["access_token"] || got["expires_in"] != float64(431700-1499) {
+		t.Fatalf("late retry changed the access pair or expiry hint: %v", got["expires_in"])
+	}
+	f.signing.now = rotatedAt.Add(25 * time.Minute)
 	response = f.postForm("/oauth/token", f.refreshForm(t, old, "after-pair-window"), "")
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("pair retry window did not expire: %d", response.StatusCode)

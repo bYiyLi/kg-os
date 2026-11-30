@@ -417,7 +417,7 @@ func TestGoOAuthExpiryAndRestart(t *testing.T) {
 	grant := f.grant(nil)
 	access := grant["access_token"].(string)
 	refresh := grant["refresh_token"].(string)
-	if grant["expires_in"] != float64(840) {
+	if grant["expires_in"] != float64(431700) {
 		t.Fatalf("missing early refresh hint: %#v", grant)
 	}
 	if err := f.store.Close(); err != nil {
@@ -450,8 +450,8 @@ func TestGoOAuthExpiryAndRestart(t *testing.T) {
 	}
 	rotated := parseOAuthJSON(t, response)
 	// Active refresh extends the idle deadline, so the first authorization's
-	// 30-day anniversary is not itself an expiry.
-	f.broker.now = func() time.Time { return base.Add(refreshLifetime + 10*time.Minute) }
+	// 150-day anniversary is not itself an expiry.
+	f.broker.now = func() time.Time { return base.Add(150*24*time.Hour + 10*time.Minute) }
 	response = f.postForm("/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {oauthTestClient}, "resource": {f.server.URL + "/mcp"}, "refresh_token": {rotated["refresh_token"].(string)},
 	}, "")
@@ -459,7 +459,7 @@ func TestGoOAuthExpiryAndRestart(t *testing.T) {
 		t.Fatalf("active rolling refresh expired at original anniversary: %d", response.StatusCode)
 	}
 	latest := parseOAuthJSON(t, response)
-	f.broker.now = func() time.Time { return base.Add(2*refreshLifetime + time.Hour) }
+	f.broker.now = func() time.Time { return base.Add(300*24*time.Hour + time.Hour) }
 	response = f.postForm("/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {oauthTestClient}, "resource": {f.server.URL + "/mcp"}, "refresh_token": {latest["refresh_token"].(string)},
 	}, "")
@@ -500,6 +500,11 @@ func oauthTestHash(value string) string { return fmt.Sprintf("%x", sha256.Sum256
 
 func (f *oauthFixture) seedPair(label string, now time.Time) (string, string) {
 	f.t.Helper()
+	return f.seedPairWithLifetimes(label, now, accessLifetime, refreshLifetime)
+}
+
+func (f *oauthFixture) seedPairWithLifetimes(label string, now time.Time, accessTTL, refreshTTL time.Duration) (string, string) {
+	f.t.Helper()
 	codeHash := oauthTestHash("code:" + label)
 	binding := mcpoauth.Binding{FamilyID: oauthTestHash("family:" + label), ClientID: oauthTestClient, Issuer: f.server.URL, Resource: f.server.URL + "/mcp", Scope: oauthScope, AuthMethod: "none"}
 	code := mcpoauth.Code{Hash: codeHash, Binding: binding, RedirectURI: oauthTestRedirect, Challenge: f.challenge, ExpiresAt: now.Add(codeLifetime)}
@@ -508,7 +513,7 @@ func (f *oauthFixture) seedPair(label string, now time.Time) (string, string) {
 	}
 	access := oauthTestHash("access:" + label)[:43]
 	refresh := oauthTestHash("refresh:" + label)[:43]
-	tokens := mcpoauth.Tokens{AccessHash: oauthTestHash(access), RefreshHash: oauthTestHash(refresh), AccessExpiresAt: now.Add(accessLifetime), RefreshExpiresAt: now.Add(refreshLifetime), AuthMethod: "none"}
+	tokens := mcpoauth.Tokens{AccessHash: oauthTestHash(access), RefreshHash: oauthTestHash(refresh), AccessExpiresAt: now.Add(accessTTL), RefreshExpiresAt: now.Add(refreshTTL), AuthMethod: "none"}
 	if _, err := f.store.ExchangeCode(context.Background(), codeHash, oauthTestClient, oauthTestRedirect, f.server.URL+"/mcp", f.challenge, tokens, now); err != nil {
 		f.t.Fatal(err)
 	}
