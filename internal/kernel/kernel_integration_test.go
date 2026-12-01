@@ -2158,7 +2158,7 @@ func queryIndexOptions(
 	return output
 }
 
-func writeKernelIntegrationConfig(t *testing.T, root string) {
+func writeKernelIntegrationConfig(t testing.TB, root string) {
 	t.Helper()
 	paths, err := runtimeprofile.ResolvePaths(root)
 	if err != nil {

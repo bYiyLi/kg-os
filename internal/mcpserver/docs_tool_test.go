@@ -109,6 +109,29 @@ func TestDocsViaRealMCPProtocolNoSkill(t *testing.T) {
 	if len(batch) != 2 || batch[0].(map[string]any)["path"] != selected[0] || batch[1].(map[string]any)["path"] != selected[1] || !strings.Contains(batch[1].(map[string]any)["content"].(string), "elementId(input") {
 		t.Fatalf("out of order or incomplete batch %#v", batch)
 	}
+	// The Review Skill requests document paths and consumes the version from
+	// the response envelope. Repeated reads on the same server remain complete.
+	reviewPaths := []string{"guides/reading.md", "sdk/evolution/get.md", "sdk/ontology/read.md", "sdk/object/readText.md"}
+	for range 2 {
+		documents := page(call("kgos_docs", map[string]any{"paths": reviewPaths}))
+		if len(documents) != len(reviewPaths) {
+			t.Fatalf("incomplete Review documentation: %#v", documents)
+		}
+		for index, path := range reviewPaths {
+			document := documents[index].(map[string]any)
+			if document["path"] != path || document["content"] == "" {
+				t.Fatalf("incorrect Review documentation: %#v", document)
+			}
+		}
+	}
+	searchPaths := []string{"cypher/search.md", "sdk/graph/query.md"}
+	if documents := page(call("kgos_docs", map[string]any{"paths": searchPaths})); len(documents) != 2 {
+		t.Fatalf("incomplete initial search documentation: %#v", documents)
+	}
+	procedures := page(call("kgos_docs", map[string]any{"paths": []string{"cypher/procedures-reference.md"}}))
+	if !strings.Contains(procedures[0].(map[string]any)["content"].(string), "db.index.semantic.queryNodes") {
+		t.Fatalf("procedure signature lookup failed: %#v", procedures)
+	}
 	var first32 []string
 	err = fs.WalkDir(embeddedDocs, "docs", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -132,6 +155,7 @@ func TestDocsViaRealMCPProtocolNoSkill(t *testing.T) {
 		{"paths": []string{"sdk/../index.md"}}, {"paths": []string{"sdk\\index.md"}},
 		{"paths": []string{"https://example.com/a.md"}}, {"paths": []string{"index.md?x=1"}},
 		{"paths": []string{"SDK/INDEX.md"}}, {"paths": []string{"unknown.md"}},
+		{"paths": []string{"guides/reading.md", "serverInfo.version"}},
 		{"paths": []string{"index.md", "index.md"}}, {"paths": []string{"index.md", "unknown.md"}},
 		{"paths": append(first32, "index.md")},
 	}

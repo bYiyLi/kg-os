@@ -1,17 +1,12 @@
 // cspell:words unconfigured
 
-import type {
-  GraphQueryRequest,
-  GraphQueryResult,
-  JsonObject,
-  JsonValue,
-  RequestOptions,
-  ResolvedState
-} from "@kgos/sdk";
+import type { JsonObject, JsonValue, ResolvedState } from "@kgos/sdk";
 
 import { emptyGraph, mergeGraph, projectGraph } from "./graph-data.js";
 import type { GraphData, GraphNode } from "./graph-data.js";
 import { enrichRelatedKnowledge, validateNeighbor } from "./graph-related.js";
+import { queryRunner, timedQuery } from "./graph-read.js";
+import type { GraphReader, RunQuery } from "./graph-read.js";
 import { distinctCandidates, rankLists } from "./graph-ranking.js";
 import {
   connectQuery,
@@ -29,9 +24,7 @@ import {
   semanticQuery
 } from "./graph-queries.js";
 
-export interface GraphReader {
-  query: (request: GraphQueryRequest, options?: RequestOptions) => Promise<GraphQueryResult>;
-}
+export type { GraphReader } from "./graph-read.js";
 
 export interface SearchRoute {
   kind: "recent" | "keyword" | "fulltext" | "semantic" | "related";
@@ -43,6 +36,7 @@ export interface SearchRoute {
 export interface KnowledgeSearchResult {
   data: GraphData;
   routes: SearchRoute[];
+  linksFailed?: boolean;
 }
 
 export interface KnowledgeSearchOptions {
@@ -56,117 +50,8 @@ interface RouteResult {
   nodes: GraphNode[];
 }
 
-interface CheckedRequest {
-  request: GraphQueryRequest;
-  columns: string[];
-  rows: number;
-}
-
-type RunQuery = (input: CheckedRequest) => Promise<JsonValue[][]>;
-
 function invalidResponse(): never {
   throw new Error("Invalid knowledge search response");
-}
-
-function checkedRows(result: GraphQueryResult, input: CheckedRequest): JsonValue[][] {
-  if (
-    result.state !== input.request.at ||
-    !Array.isArray(result.columns) ||
-    result.columns.length !== input.columns.length ||
-    !result.columns.every((value, index) => value === input.columns[index]) ||
-    !Array.isArray(result.rows) ||
-    result.rows.length > input.rows ||
-    !result.rows.every((row) => Array.isArray(row) && row.length === input.columns.length)
-  )
-    invalidResponse();
-  return result.rows;
-}
-
-async function timedQuery(
-  reader: GraphReader,
-  input: CheckedRequest,
-  signal: AbortSignal
-): Promise<JsonValue[][]> {
-  signal.throwIfAborted();
-  const controller = new AbortController();
-  const abort = () => {
-    controller.abort(signal.reason);
-  };
-  signal.addEventListener("abort", abort, { once: true });
-  const timeout = setTimeout(() => {
-    controller.abort(new DOMException("Knowledge read timed out", "TimeoutError"));
-  }, 15_000);
-  try {
-    const response = await cancelableQuery(reader, input.request, controller.signal);
-    controller.signal.throwIfAborted();
-    return checkedRows(response, input);
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener("abort", abort);
-  }
-}
-
-async function cancelableQuery(
-  reader: GraphReader,
-  request: GraphQueryRequest,
-  signal: AbortSignal
-): Promise<GraphQueryResult> {
-  let cleanup: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    const stop = () => {
-      const reason: unknown = signal.reason;
-      reject(
-        reason instanceof Error
-          ? reason
-          : new DOMException("Knowledge read cancelled", "AbortError")
-      );
-    };
-    signal.addEventListener("abort", stop, { once: true });
-    cleanup = () => {
-      signal.removeEventListener("abort", stop);
-    };
-  });
-  try {
-    signal.throwIfAborted();
-    return await Promise.race([reader.query(request, { signal }), aborted]);
-  } finally {
-    cleanup?.();
-  }
-}
-
-function queryRunner(reader: GraphReader, signal: AbortSignal): RunQuery {
-  let active = 0;
-  let bytes = 0;
-  let exhausted = false;
-  const queue: (() => void)[] = [];
-  async function acquire() {
-    if (active < 4) {
-      active++;
-      return;
-    }
-    await new Promise<void>((resolve) => queue.push(resolve));
-  }
-  function release() {
-    const next = queue.shift();
-    if (next === undefined) active--;
-    else next();
-  }
-  return async (input) => {
-    await acquire();
-    try {
-      signal.throwIfAborted();
-      if (exhausted) throw new Error("Knowledge search response budget exceeded");
-      const rows = await timedQuery(reader, input, signal);
-      bytes += new TextEncoder().encode(JSON.stringify(rows)).byteLength;
-      if (bytes > 32 * 1024 * 1024) {
-        exhausted = true;
-        throw new Error("Knowledge search response budget exceeded");
-      }
-      return rows;
-    } finally {
-      release();
-    }
-  };
 }
 
 function assertKnowledgeNode(node: GraphNode): GraphNode {
@@ -385,6 +270,7 @@ export async function searchKnowledge(
   options: KnowledgeSearchOptions
 ): Promise<KnowledgeSearchResult> {
   const { signal, onProgress, domain } = options;
+  const scope = domain === undefined ? signal : { signal, domain };
   signal.throwIfAborted();
   const term = query.trim();
   const run = queryRunner(reader, signal);
@@ -406,7 +292,27 @@ export async function searchKnowledge(
   );
   signal.throwIfAborted();
   const candidates = combinedResults(results);
-  if (term === "") return candidates;
+  if (term === "") {
+    let linked: KnowledgeSearchResult;
+    try {
+      const links = await connectSelectedKnowledge(
+        run,
+        state,
+        candidates.data.nodes.map((node) => node.id),
+        scope
+      );
+      signal.throwIfAborted();
+      linked = { ...candidates, data: mergeGraph(candidates.data, links), linksFailed: false };
+    } catch {
+      signal.throwIfAborted();
+      linked = {
+        ...candidates,
+        linksFailed: true
+      };
+    }
+    onProgress?.(linked);
+    return linked;
+  }
   onProgress?.({
     ...candidates,
     routes: [...candidates.routes, { kind: "related", status: "loading", count: 0, limited: false }]
@@ -417,8 +323,7 @@ export async function searchKnowledge(
     seeds: candidates.data,
     signal,
     domain,
-    connect: (ids) =>
-      connectKnowledge(reader, state, ids, domain === undefined ? signal : { signal, domain })
+    connect: (ids) => connectSelectedKnowledge(run, state, ids, scope)
   });
   signal.throwIfAborted();
   const data = mergeGraph(candidates.data, related.data);
@@ -507,25 +412,31 @@ export async function connectKnowledge(
   nodeIds: readonly string[],
   scope: ScopedSignal
 ): Promise<GraphData> {
+  const { signal } = resolveSearchScope(scope);
+  return connectSelectedKnowledge(queryRunner(reader, signal), state, nodeIds, scope);
+}
+
+async function connectSelectedKnowledge(
+  run: RunQuery,
+  state: ResolvedState,
+  nodeIds: readonly string[],
+  scope: ScopedSignal
+): Promise<GraphData> {
   const { signal, domain } = resolveSearchScope(scope);
   signal.throwIfAborted();
   const ids = connectionSeeds(nodeIds);
   if (ids.size === 0) return emptyGraph();
   const limit = 400;
-  const rows = await timedQuery(
-    reader,
-    {
-      request: {
-        at: state,
-        cypher: connectQuery,
-        params: { ids: [...ids], limit: limit + 1 },
-        ...(domain === undefined ? {} : { domain })
-      },
-      columns: ["a", "r", "b"],
-      rows: limit + 1
+  const rows = await run({
+    request: {
+      at: state,
+      cypher: connectQuery,
+      params: { ids: [...ids], limit: limit + 1 },
+      ...(domain === undefined ? {} : { domain })
     },
-    signal
-  );
+    columns: ["a", "r", "b"],
+    rows: limit + 1
+  });
   for (const row of rows) validateConnection(row, ids);
   const data = projectGraph(rows);
   return { ...data, limited: data.limited || rows.length > limit };

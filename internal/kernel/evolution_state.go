@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -488,7 +490,7 @@ func decodeEvolutionCursor(raw string) (evolutionCursor, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(body)))
 	decoder.DisallowUnknownFields()
 	var cursor evolutionCursor
-	if err := decoder.Decode(&cursor); err != nil || cursor.Version != 1 || cursor.Op == "" {
+	if err := decoder.Decode(&cursor); err != nil || cursor.Op == "" || !validEvolutionCursorVersion(cursor) {
 		return evolutionCursor{}, publicError(CodeInvalidArgument, "invalid Evolution cursor", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
@@ -523,6 +525,40 @@ func validatedChangeOffset(changes []Change, offset int, lastKey, operation stri
 		return 0, nil
 	}
 	if lastKey == "" || changeKey(changes[offset-1]) != lastKey {
+		return 0, publicError(CodeInvalidArgument, "cursor does not match "+operation+" frontier", nil)
+	}
+	return offset, nil
+}
+
+// Ancestry and merge cursors retain version 1. Version 2 stores a digest only
+// for Diff/History change frontiers; version 1 remains accepted after upgrade.
+func validEvolutionCursorVersion(cursor evolutionCursor) bool {
+	if cursor.Version == 1 {
+		return true
+	}
+	if cursor.Version != 2 || (cursor.Op != "diff" && cursor.Op != "history") {
+		return false
+	}
+	if cursor.LastKey == "" {
+		return cursor.Op == "history" && cursor.State == ""
+	}
+	digest, err := hex.DecodeString(cursor.LastKey)
+	return err == nil && len(digest) == sha256.Size && cursor.LastKey == strings.ToLower(cursor.LastKey)
+}
+
+func changeFrontier(change Change) string {
+	digest := sha256.Sum256([]byte(changeKey(change)))
+	return hex.EncodeToString(digest[:])
+}
+
+func validatedVersionedChangeOffset(changes []Change, offset int, lastKey, operation string, version int) (int, error) {
+	if version == 1 {
+		return validatedChangeOffset(changes, offset, lastKey, operation)
+	}
+	if offset == 0 && lastKey == "" {
+		return 0, nil
+	}
+	if offset < 1 || offset > len(changes) || changeFrontier(changes[offset-1]) != lastKey {
 		return 0, publicError(CodeInvalidArgument, "cursor does not match "+operation+" frontier", nil)
 	}
 	return offset, nil

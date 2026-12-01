@@ -92,57 +92,36 @@ func (service *Service) ReadOntology(ctx context.Context, request OntologyReadRe
 }
 
 func (service *Service) ReadObject(ctx context.Context, at, rawRef string) (ObjectBody, error) {
-	result, err := service.ReadObjects(ctx, ObjectReadRequest{At: at, Refs: []string{rawRef}})
+	bodies, _, err := service.readObjectBodies(ctx, ObjectReadRequest{At: at, Refs: []string{rawRef}})
 	if err != nil {
 		return ObjectBody{}, err
 	}
-	if len(result.Results) != 1 {
-		return ObjectBody{}, publicError(CodeInternal, "single Object read returned unexpected result count", nil)
-	}
-	item := result.Results[0]
-	value, err := ParseObjectJSON(item.Kind, item.Value)
-	if err != nil {
-		return ObjectBody{}, err
-	}
-	yamlBody, err := RenderObjectYAML(value)
-	if err != nil {
-		return ObjectBody{}, err
-	}
-	jsonBody, err := RenderObjectJSON(value)
-	if err != nil {
-		return ObjectBody{}, err
-	}
-	if len(yamlBody) > maxReadBytes || len(jsonBody) > maxReadBytes {
-		return ObjectBody{}, publicError(CodeResource, "Object body exceeds response resource limit", nil)
-	}
-	return ObjectBody{
-		State: result.State,
-		Ref:   item.Ref,
-		Kind:  item.Kind,
-		Value: value,
-		YAML:  yamlBody,
-		JSON:  jsonBody,
-	}, nil
+	return bodies[0], nil
 }
 
 func (service *Service) ReadObjects(ctx context.Context, request ObjectReadRequest) (ObjectReadResult, error) {
+	_, result, err := service.readObjectBodies(ctx, request)
+	return result, err
+}
+
+func (service *Service) readObjectBodies(ctx context.Context, request ObjectReadRequest) ([]ObjectBody, ObjectReadResult, error) {
 	if request.At == "" {
-		return ObjectReadResult{}, publicError(CodeInvalidArgument, "at is required", nil)
+		return nil, ObjectReadResult{}, publicError(CodeInvalidArgument, "at is required", nil)
 	}
 	if len(request.Refs) < 1 || len(request.Refs) > maxBatchRefs {
-		return ObjectReadResult{}, publicError(CodeInvalidArgument, "Object read requires 1..100 refs", nil)
+		return nil, ObjectReadResult{}, publicError(CodeInvalidArgument, "Object read requires 1..100 refs", nil)
 	}
 	parsed := make([]ObjectRef, 0, len(request.Refs))
 	seen := map[string]struct{}{}
 	hasOntology := false
 	for _, raw := range request.Refs {
 		if _, exists := seen[raw]; exists {
-			return ObjectReadResult{}, publicError(CodeInvalidArgument, "duplicate Object Ref", nil)
+			return nil, ObjectReadResult{}, publicError(CodeInvalidArgument, "duplicate Object Ref", nil)
 		}
 		seen[raw] = struct{}{}
 		ref, err := ParseObjectRef(raw)
 		if err != nil {
-			return ObjectReadResult{}, err
+			return nil, ObjectReadResult{}, err
 		}
 		if _, ok := ref.Ontology(); ok {
 			hasOntology = true
@@ -152,15 +131,20 @@ func (service *Service) ReadObjects(ctx context.Context, request ObjectReadReque
 
 	state, err := service.database.ResolveState(ctx, request.At)
 	if err != nil {
-		return ObjectReadResult{}, AsPublicError(err)
+		return nil, ObjectReadResult{}, AsPublicError(err)
 	}
 	var ontology *snapshot
 	if hasOntology {
 		ontology, err = service.decodeResolvedSnapshot(ctx, state)
 		if err != nil {
-			return ObjectReadResult{}, err
+			return nil, ObjectReadResult{}, err
 		}
 	}
+	knowledge, err := service.readKnowledgeObjects(ctx, state, parsed)
+	if err != nil {
+		return nil, ObjectReadResult{}, err
+	}
+	bodies := make([]ObjectBody, 0, len(parsed))
 	result := ObjectReadResult{State: state, Results: make([]ObjectReadItem, 0, len(parsed))}
 	totalBytes := 0
 	for _, ref := range parsed {
@@ -168,90 +152,142 @@ func (service *Service) ReadObjects(ctx context.Context, request ObjectReadReque
 		if ontologyRef, ok := ref.Ontology(); ok {
 			value, err = ontology.objectValue(ontologyRef)
 		} else {
-			value, err = service.readKnowledgeObject(ctx, state, ref)
+			entry := knowledge[ref.String()]
+			value, err = entry.Value, entry.Err
 		}
 		if err != nil {
-			return ObjectReadResult{}, err
+			return nil, ObjectReadResult{}, err
 		}
 		jsonBody, renderErr := RenderObjectJSON(value)
 		if renderErr != nil {
-			return ObjectReadResult{}, renderErr
+			return nil, ObjectReadResult{}, renderErr
 		}
 		yamlBody, renderErr := RenderObjectYAML(value)
 		if renderErr != nil {
-			return ObjectReadResult{}, renderErr
+			return nil, ObjectReadResult{}, renderErr
 		}
 		totalBytes += len(jsonBody) + len(yamlBody)
 		if totalBytes > maxReadBytes {
-			return ObjectReadResult{}, publicError(CodeResource, "Object read result exceeds response resource limit", nil)
+			return nil, ObjectReadResult{}, publicError(CodeResource, "Object read result exceeds response resource limit", nil)
 		}
+		bodies = append(bodies, ObjectBody{State: state, Ref: ref.String(), Kind: ref.Kind, Value: value, JSON: jsonBody, YAML: yamlBody})
 		result.Results = append(result.Results, ObjectReadItem{
 			Kind: ref.Kind, Ref: ref.String(), Value: append(json.RawMessage(nil), bytes.TrimSpace(jsonBody)...),
 		})
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil {
-		return ObjectReadResult{}, publicError(CodeInternal, "encode Object read result", err)
+		return nil, ObjectReadResult{}, publicError(CodeInternal, "encode Object read result", err)
 	}
 	if len(encoded) > maxReadBytes {
-		return ObjectReadResult{}, publicError(CodeResource, "Object read result exceeds response resource limit", nil)
+		return nil, ObjectReadResult{}, publicError(CodeResource, "Object read result exceeds response resource limit", nil)
 	}
-	return result, nil
+	return bodies, result, nil
 }
 
-func (service *Service) ReadObjectTexts(
-	ctx context.Context,
-	request ObjectReadRequest,
-) (ObjectTextReadResult, error) {
-	result, err := service.ReadObjects(ctx, request)
+func (service *Service) ReadObjectTexts(ctx context.Context, request ObjectReadRequest) (ObjectTextReadResult, error) {
+	bodies, result, err := service.readObjectBodies(ctx, request)
 	if err != nil {
 		return ObjectTextReadResult{}, err
 	}
-	text := ObjectTextReadResult{
-		State:   result.State,
-		Results: make([]ObjectTextReadItem, 0, len(result.Results)),
-	}
-	totalBytes := 0
-	for _, item := range result.Results {
-		value, parseErr := ParseObjectJSON(item.Kind, item.Value)
-		if parseErr != nil {
-			return ObjectTextReadResult{}, parseErr
-		}
-		body, renderErr := RenderObjectYAML(value)
-		if renderErr != nil {
-			return ObjectTextReadResult{}, renderErr
-		}
-		totalBytes += len(body)
-		if totalBytes > maxReadBytes {
-			return ObjectTextReadResult{}, publicError(
-				CodeResource,
-				"Object text read result exceeds response resource limit",
-				nil,
-			)
-		}
-		text.Results = append(text.Results, ObjectTextReadItem{
-			Kind: item.Kind,
-			Ref:  item.Ref,
-			Body: string(body),
-		})
+	text := ObjectTextReadResult{State: result.State, Results: make([]ObjectTextReadItem, 0, len(bodies))}
+	for _, body := range bodies {
+		text.Results = append(text.Results, ObjectTextReadItem{Kind: body.Kind, Ref: body.Ref, Body: string(body.YAML)})
 	}
 	return text, nil
 }
 
 func (service *Service) readKnowledgeObject(ctx context.Context, state string, ref ObjectRef) (ObjectValue, error) {
-	params := map[string]any{"id": ref.String()}
+	values, err := service.readKnowledgeObjects(ctx, state, []ObjectRef{ref})
+	if err != nil {
+		return ObjectValue{}, err
+	}
+	item, ok := values[ref.String()]
+	if !ok {
+		return ObjectValue{}, publicError(CodeInvalidArgument, "Knowledge read requires a Knowledge Object Ref", nil)
+	}
+	return item.Value, item.Err
+}
+
+type knowledgeRead struct {
+	Value ObjectValue
+	Err   error
+}
+
+// Each chunk uses an element identity seek and retains errors by requested Ref.
+// Diff may ignore absent/internal objects; Object reads fail the whole batch.
+func (service *Service) readKnowledgeObjects(ctx context.Context, state string, refs []ObjectRef) (map[string]knowledgeRead, error) {
+	values := make(map[string]knowledgeRead, len(refs))
+	for _, kind := range []ObjectKind{KindKnowledgeNode, KindKnowledgeRelationship} {
+		ids := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			if ref.Kind == kind {
+				ids = append(ids, ref.String())
+				values[ref.String()] = knowledgeRead{Err: objectRefNotFound(ref)}
+			}
+		}
+		for start := 0; start < len(ids); start += maxBatchRefs {
+			end := min(start+maxBatchRefs, len(ids))
+			cypher, params := knowledgeBatchQuery(kind, ids[start:end])
+			query, err := service.database.Query(ctx, lithograph.QueryRequest{At: state, Cypher: cypher, Params: params})
+			if err != nil {
+				return nil, AsPublicError(err)
+			}
+			rows, err := rowsByName(query.Result)
+			if err != nil {
+				return nil, err
+			}
+			if len(rows) != 1 {
+				return nil, publicError(CodeConsistency, "Knowledge batch did not return exactly one identity row", nil)
+			}
+			for i, id := range ids[start:end] {
+				ref, _ := ParseObjectRef(id)
+				suffix := strconv.Itoa(i)
+				row := map[string]json.RawMessage{"n": rows[0]["n"+suffix]}
+				if kind == KindKnowledgeRelationship {
+					row = map[string]json.RawMessage{"r": rows[0]["r"+suffix], "a": rows[0]["a"+suffix], "b": rows[0]["b"+suffix]}
+				}
+				object := row["n"]
+				if kind == KindKnowledgeRelationship {
+					object = row["r"]
+				}
+				if bytes.Equal(object, []byte("null")) {
+					continue
+				}
+				value, decodeErr := decodeKnowledgeObjectRow(ref, row)
+				values[id] = knowledgeRead{Value: value, Err: decodeErr}
+			}
+		}
+	}
+	return values, nil
+}
+
+// Independent OPTIONAL MATCH steps retain identity seeks for each parameter.
+// Missing identities are null columns, so one absent object cannot hide others.
+func knowledgeBatchQuery(kind ObjectKind, ids []string) (string, map[string]any) {
+	matches := make([]string, len(ids))
+	columns := make([]string, 0, len(ids)*3)
+	params := make(map[string]any, len(ids))
+	for i, id := range ids {
+		suffix := strconv.Itoa(i)
+		key := "ref" + suffix
+		params[key] = id
+		node := "n" + suffix
+		matches[i] = "OPTIONAL MATCH (" + node + ") WHERE elementId(" + node + ") = $" + key
+		if kind == KindKnowledgeRelationship {
+			start, edge, end := "a"+suffix, "r"+suffix, "b"+suffix
+			matches[i] = "OPTIONAL MATCH (" + start + ")-[" + edge + "]->(" + end + ") WHERE elementId(" + edge + ") = $" + key
+			columns = append(columns, start, edge, end)
+		} else {
+			columns = append(columns, node)
+		}
+	}
+	return strings.Join(matches, " ") + " RETURN " + strings.Join(columns, ", "), params
+}
+
+func decodeKnowledgeObjectRow(ref ObjectRef, row map[string]json.RawMessage) (ObjectValue, error) {
 	switch ref.Kind {
 	case KindKnowledgeNode:
-		query, err := service.database.Query(ctx, lithograph.QueryRequest{
-			At: state, Cypher: "MATCH (n) WHERE elementId(n) = $id RETURN n", Params: params,
-		})
-		if err != nil {
-			return ObjectValue{}, AsPublicError(err)
-		}
-		row, err := singleKnowledgeRow(query.Result, ref, "Node")
-		if err != nil {
-			return ObjectValue{}, err
-		}
 		var node taggedNode
 		if err := json.Unmarshal(row["n"], &node); err != nil {
 			return ObjectValue{}, publicError(CodeInternal, "decode Knowledge Node", err)
@@ -274,18 +310,6 @@ func (service *Service) readKnowledgeObject(ctx context.Context, state string, r
 		return value, nil
 
 	case KindKnowledgeRelationship:
-		query, err := service.database.Query(ctx, lithograph.QueryRequest{
-			At:     state,
-			Cypher: "MATCH (a)-[r]->(b) WHERE elementId(r) = $id RETURN r, a, b",
-			Params: params,
-		})
-		if err != nil {
-			return ObjectValue{}, AsPublicError(err)
-		}
-		row, err := singleKnowledgeRow(query.Result, ref, "Relationship")
-		if err != nil {
-			return ObjectValue{}, err
-		}
 		var relationship taggedRelationship
 		var start taggedNode
 		var end taggedNode
@@ -318,28 +342,6 @@ func (service *Service) readKnowledgeObject(ctx context.Context, state string, r
 	default:
 		return ObjectValue{}, publicError(CodeInvalidArgument, "Knowledge read requires a Knowledge Object Ref", nil)
 	}
-}
-
-func singleKnowledgeRow(
-	result lithograph.Result,
-	ref ObjectRef,
-	kind string,
-) (map[string]json.RawMessage, error) {
-	rows, err := rowsByName(result)
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, objectRefNotFound(ref)
-	}
-	if len(rows) != 1 {
-		return nil, publicError(
-			CodeConsistency,
-			"Knowledge "+kind+" identity is not unique",
-			nil,
-		)
-	}
-	return rows[0], nil
 }
 
 func objectRefNotFound(ref ObjectRef) error {
@@ -530,7 +532,7 @@ func paginateSummaries(state, scope string, items []Summary, limit int, rawCurso
 	if end > len(items) {
 		end = len(items)
 	}
-	page := append([]Summary(nil), items[offset:end]...)
+	page := append([]Summary{}, items[offset:end]...)
 	if end == len(items) {
 		return page, "", nil
 	}

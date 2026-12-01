@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/bYiyLi/kg-os/internal/lithograph"
 )
 
 func TestPhase08ReadReachableErrorContracts(t *testing.T) {
@@ -109,25 +107,18 @@ func TestPhase08ReadCursorAndBudgetErrors(t *testing.T) {
 
 func TestPhase08ObjectReadHelperErrors(t *testing.T) {
 	ref := ObjectRef{Kind: KindKnowledgeNode, ID: "1"}
-	if _, err := singleKnowledgeRow(lithograph.Result{
-		Columns: []string{"n"},
-		Rows:    [][]json.RawMessage{{}},
-	}, ref, "Node"); err == nil || AsPublicError(err).Code != CodeInternal {
-		t.Fatalf("malformed Knowledge row error = %v", err)
-	}
-	if _, err := singleKnowledgeRow(lithograph.Result{
-		Columns: []string{"n"},
-	}, ref, "Node"); err == nil || AsPublicError(err).Code != CodeObjectNotFound {
-		t.Fatalf("missing Knowledge row error = %v", err)
-	}
-	if _, err := singleKnowledgeRow(lithograph.Result{
-		Columns: []string{"n"},
-		Rows: [][]json.RawMessage{
-			{json.RawMessage("null")},
-			{json.RawMessage("null")},
-		},
-	}, ref, "Node"); err == nil || AsPublicError(err).Code != CodeConsistency {
-		t.Fatalf("duplicate Knowledge row error = %v", err)
+	for _, test := range []struct {
+		raw  string
+		code ErrorCode
+	}{
+		{`{`, CodeInternal},
+		{`{"$type":"Node","elementId":"n:2","labels":[],"properties":{}}`, CodeConsistency},
+		{`{"$type":"Node","elementId":"n:1","labels":["__kgos_internal"],"properties":{}}`, CodeConsistency},
+	} {
+		_, err := decodeKnowledgeObjectRow(ref, map[string]json.RawMessage{"n": json.RawMessage(test.raw)})
+		if err == nil || AsPublicError(err).Code != test.code {
+			t.Fatalf("invalid Knowledge row error=%v want=%s", err, test.code)
+		}
 	}
 
 	snapshot := &snapshot{

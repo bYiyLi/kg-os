@@ -191,16 +191,39 @@ it("reports missing indexes separately from an actual completed zero-match keywo
 });
 
 it("loads recent knowledge when no keyword was supplied without running indexed routes", async () => {
-  const reader = fixture({ recent: [[node(12)], [node(9)]] });
-  const result = await search(reader, state, " \n ", signal());
+  const reader = fixture({
+    recent: [[node(12)], [node(9)]],
+    connections: [[node(12), edge(1, 12, 9), node(9)]]
+  });
+  const progress = vi.fn<(result: KnowledgeSearchResult) => void>();
+  const result = await searchKnowledge(reader, state, " \n ", {
+    signal: signal(),
+    onProgress: progress
+  });
   expect(result.data.nodes.map((item) => item.id)).toEqual(["n:12", "n:9"]);
+  expect(result.data.relationships).toHaveLength(1);
+  expect(progress).toHaveBeenLastCalledWith(result);
   expect(result.routes).toEqual([{ kind: "recent", status: "ok", count: 2, limited: false }]);
-  expect(vi.mocked(reader.query).mock.calls).toHaveLength(1);
+  expect(vi.mocked(reader.query).mock.calls).toHaveLength(2);
   expect(vi.mocked(reader.query).mock.calls[0]?.[0]).toMatchObject({
     at: state,
     cypher: recentQuery,
     params: { limit: 201 }
   });
+  expect(vi.mocked(reader.query).mock.calls[1]?.[0]).toMatchObject({
+    at: state,
+    cypher: connectQuery,
+    params: { ids: ["n:12", "n:9"], limit: 401 }
+  });
+});
+
+it("preserves recent nodes and reports failed automatic connections", async () => {
+  const reader = fixture({ recent: [[node(1)], [node(2)]], fail: [connectQuery] });
+  const result = await search(reader, state, "", signal());
+  expect(result.data.nodes.map((item) => item.id)).toEqual(["n:1", "n:2"]);
+  expect(result.linksFailed).toBe(true);
+  expect(result.data.limited).toBe(false);
+  expect(result.routes).toEqual([{ kind: "recent", status: "ok", count: 2, limited: false }]);
 });
 
 it("preserves successful routes when semantic provider or index discovery fails", async () => {

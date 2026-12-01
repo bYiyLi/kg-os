@@ -31,8 +31,11 @@ YIELD node, score
 RETURN node.title AS title, score
 ```
 
+下面的 JavaScript 示例以已存在且获准读取的 `demo` Branch 为目标。实际调用前将 `branch` 替换为当前任务确认的 Branch 名称。
+
 ```js
-const {state}=await evolution.overview();
+const branch = "demo";
+const { state } = await evolution.get({ state: "branch/" + branch });
 return await graph.query({
   at:state,
   cypher:"CALL db.index.semantic.queryNodes('document_semantic', $query, {limit:10}) YIELD node, score RETURN node.title AS title, score",

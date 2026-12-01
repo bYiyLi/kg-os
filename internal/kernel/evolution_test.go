@@ -304,3 +304,41 @@ func lithographPatchForTest(operations ...string) lithograph.Patch {
 		To: "commit/" + strings.Repeat("b", 64), Operations: raw,
 	}
 }
+
+func TestEvolutionDigestFrontierValidation(t *testing.T) {
+	t.Parallel()
+	first := Change{Kind: KindKnowledgeNode, Change: "update", AfterRef: "n:1", Path: "/properties/body", After: json.RawMessage(`"a"`)}
+	second := first
+	second.After = json.RawMessage(`"b"`)
+	if changeFrontier(first) == changeFrontier(second) {
+		t.Fatal("distinct public changes share a frontier digest")
+	}
+	changes := []Change{first, second}
+	if _, err := validatedVersionedChangeOffset(changes, 1, changeFrontier(first), "Diff", 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validatedVersionedChangeOffset(changes, 1, changeKey(first), "Diff", 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{changeKey(first), changeFrontier(second), strings.Repeat("0", 64)} {
+		if _, err := validatedVersionedChangeOffset(changes, 1, key, "Diff", 2); err == nil {
+			t.Fatalf("accepted invalid digest %q", key)
+		}
+	}
+	for _, cursor := range []evolutionCursor{
+		{Version: 2, Op: "ancestry", LastKey: changeFrontier(first)},
+		{Version: 2, Op: "merge", LastKey: changeFrontier(first)},
+		{Version: 2, Op: "diff", LastKey: strings.Repeat("g", 64)},
+		{Version: 2, Op: "diff", LastKey: strings.Repeat("a", 62)},
+		{Version: 2, Op: "diff", LastKey: strings.Repeat("A", 64)},
+		{Version: 3, Op: "diff", LastKey: changeFrontier(first)},
+	} {
+		raw, err := encodeEvolutionCursor(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decodeEvolutionCursor(raw); err == nil {
+			t.Fatalf("accepted unsupported cursor %#v", cursor)
+		}
+	}
+}

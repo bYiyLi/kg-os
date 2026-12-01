@@ -238,6 +238,9 @@ it("does not return late graph data after a caller cancels an in-flight read", a
   const api: GraphReader = { query: vi.fn(() => pendingReply.promise) };
   const controller = new AbortController();
   const pending = connectKnowledge(api, state, ["n:1", "n:2"], controller.signal);
+  await vi.waitFor(() => {
+    expect(api.query).toHaveBeenCalledOnce();
+  });
   controller.abort();
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   pendingReply.resolve(result([[node(1), edge(1), node(2)]]));

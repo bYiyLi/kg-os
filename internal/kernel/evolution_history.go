@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"sort"
 )
 
 func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionHistoryRequest) (EvolutionHistoryResult, error) {
@@ -17,11 +16,13 @@ func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionH
 		return EvolutionHistoryResult{}, err
 	}
 	root := ""
+	var previous *snapshot
 	resolvedAnchor := ""
 	anchorIdentity := ""
 	filterRef := ""
 	state := ""
 	lastKey := ""
+	cursorVersion := 2
 	changeOffset := 0
 	nativeCursor := ""
 	if request.Cursor != "" {
@@ -43,14 +44,19 @@ func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionH
 		state = cursor.State
 		changeOffset = cursor.Offset
 		lastKey = cursor.LastKey
+		cursorVersion = cursor.Version
 		nativeCursor = cursor.Native
 		if state != "" && (changeOffset < 1 || lastKey == "") {
 			return EvolutionHistoryResult{}, publicError(CodeInvalidArgument, "invalid History cursor", nil)
 		}
 	} else {
-		root, err = service.resolveValidEvolutionState(ctx, request.Root)
+		root, err = service.resolveEvolutionState(ctx, request.Root)
 		if err != nil {
 			return EvolutionHistoryResult{}, err
+		}
+		previous, err = service.decodeResolvedSnapshot(ctx, root)
+		if err != nil {
+			return EvolutionHistoryResult{}, sanitizedConsistencyError(err)
 		}
 		if request.Object != nil {
 			filterRef = request.Object.Ref
@@ -104,37 +110,42 @@ func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionH
 			}
 		}
 
-		if _, decodeErr := service.decodeResolvedSnapshot(ctx, current); decodeErr != nil {
+		currentSnapshot := previous
+		var decodeErr error
+		if currentSnapshot == nil || currentSnapshot.State != current {
+			currentSnapshot, decodeErr = service.decodeResolvedSnapshot(ctx, current)
+		}
+		if decodeErr != nil {
 			if !isConsistencyBoundary(decodeErr) {
 				return EvolutionHistoryResult{}, AsPublicError(decodeErr)
 			}
 			boundaryReached = true
 			break
 		}
-
 		changes := make([]Change, 0)
 		genesis := len(parents) == 0
 		if !genesis {
-			if _, decodeErr := service.decodeResolvedSnapshot(ctx, parents[0]); decodeErr != nil {
+			parentSnapshot, decodeErr := service.decodeResolvedSnapshot(ctx, parents[0])
+			if decodeErr != nil {
 				if !isConsistencyBoundary(decodeErr) {
 					return EvolutionHistoryResult{}, AsPublicError(decodeErr)
 				}
 				genesis = true
 				boundaryReached = true
 			} else {
-				changes, err = service.projectEvolutionDiff(ctx, parents[0], current)
+				previous = parentSnapshot
+				changes, err = service.projectResolvedEvolutionDiff(ctx, parentSnapshot, currentSnapshot, request.Scope, anchorIdentity, request.Object)
 				if err != nil {
 					return EvolutionHistoryResult{}, err
 				}
-				changes = filterEvolutionChanges(changes, request.Scope, anchorIdentity)
-				sort.Slice(changes, func(i, j int) bool { return changeKey(changes[i]) < changeKey(changes[j]) })
+				sortEvolutionChanges(changes)
 			}
 		}
 
 		start := 0
 		if state == current {
 			start = changeOffset
-			if start, err = validatedChangeOffset(changes, start, lastKey, "History"); err != nil {
+			if start, err = validatedVersionedChangeOffset(changes, start, lastKey, "History", cursorVersion); err != nil {
 				return EvolutionHistoryResult{}, err
 			}
 		}
@@ -153,7 +164,7 @@ func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionH
 				change.identity = ""
 				items = append(items, HistoryEntry{State: current, Parents: parents, Change: &change})
 				nextChangeOffset = index + 1
-				lastKey = changeKey(changes[index])
+				lastKey = changeFrontier(changes[index])
 			}
 			if len(items) == limit && nextChangeOffset < len(changes) {
 				state = current
@@ -179,7 +190,7 @@ func (service *Service) EvolutionHistory(ctx context.Context, request EvolutionH
 			anchorRef = request.Object.AnchorState
 		}
 		next, err = encodeEvolutionCursor(evolutionCursor{
-			Version: 1, Op: "history", RootRef: request.Root, Root: root, Scope: request.Scope,
+			Version: 2, Op: "history", RootRef: request.Root, Root: root, Scope: request.Scope,
 			AnchorRef: anchorRef, Anchor: resolvedAnchor, Ref: filterRef, Native: nativeCursor,
 			State: state, Offset: changeOffset, LastKey: lastKey,
 		})

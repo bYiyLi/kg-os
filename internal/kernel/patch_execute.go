@@ -83,9 +83,20 @@ func (service *Service) patchObjects(
 	if ontologyOnly && len(knowledgeEntries) != 0 {
 		return PatchResult{}, publicError(CodeInvalidArgument, "ontology patch contains non-Ontology object kind", nil)
 	}
-	plan, err := planOntologyEntries(base, ontologyEntries)
-	if err != nil {
-		return PatchResult{}, err
+	// An empty Ontology delta reuses the already validated base snapshot.
+	// Only result metadata is needed for a Knowledge-only Patch.
+	hasOntologyEntries := len(ontologyEntries) != 0
+	plan := &plannedState{Base: base}
+	noOp := true
+	if hasOntologyEntries {
+		plan, err = planOntologyEntries(base, ontologyEntries)
+		if err != nil {
+			return PatchResult{}, err
+		}
+		noOp, err = plan.isNoOp()
+		if err != nil {
+			return PatchResult{}, err
+		}
 	}
 	var knowledgePlan *plannedKnowledgePatch
 	if !ontologyOnly {
@@ -93,8 +104,10 @@ func (service *Service) patchObjects(
 		if err != nil {
 			return PatchResult{}, err
 		}
-		if err := mergeOntologyDerivedKnowledge(plan, knowledgePlan); err != nil {
-			return PatchResult{}, err
+		if hasOntologyEntries {
+			if err := mergeOntologyDerivedKnowledge(plan, knowledgePlan); err != nil {
+				return PatchResult{}, err
+			}
 		}
 	}
 	nodeCount, relationshipCount := 0, 0
@@ -109,46 +122,47 @@ func (service *Service) patchObjects(
 		}
 	}
 	observability.BusinessStage(ctx, "parse_plan", "", nodeCount, relationshipCount)
-	noOp, err := plan.isNoOp()
-	if err != nil {
-		return PatchResult{}, err
-	}
 	if noOp && (knowledgePlan == nil || knowledgePlan.isNoOp()) {
 		return plan.patchResult(request.BaseState), nil
 	}
-	baseConstraints, err := collectBaseConstraints(base)
-	if err != nil {
-		return PatchResult{}, err
+	var baseConstraints, targetConstraints map[string]constraintSpec
+	var baseIndexes, targetIndexes map[string]logicalIndex
+	var baseGraphType, targetGraphType string
+	if hasOntologyEntries {
+		baseConstraints, err = collectBaseConstraints(base)
+		if err != nil {
+			return PatchResult{}, err
+		}
+		targetConstraints, err = collectConstraintSpecs(plan.Objects)
+		if err != nil {
+			return PatchResult{}, err
+		}
+		baseIndexes, err = collectSnapshotIndexes(base)
+		if err != nil {
+			return PatchResult{}, err
+		}
+		targetIndexes, err = collectPlannedIndexes(plan)
+		if err != nil {
+			return PatchResult{}, err
+		}
+		if err := validateDerivedResourceMaintenance(
+			plan,
+			baseConstraints,
+			targetConstraints,
+			baseIndexes,
+			targetIndexes,
+		); err != nil {
+			return PatchResult{}, err
+		}
+		if err := validateTargetIndexes(plan, targetIndexes); err != nil {
+			return PatchResult{}, err
+		}
+		if err := validateConstraintIndexCoexistence(plan, targetConstraints, targetIndexes); err != nil {
+			return PatchResult{}, err
+		}
+		baseGraphType = buildGraphType(plannedObjectsFromSnapshot(base))
+		targetGraphType = buildGraphType(plan.Objects)
 	}
-	targetConstraints, err := collectConstraintSpecs(plan.Objects)
-	if err != nil {
-		return PatchResult{}, err
-	}
-	baseIndexes, err := collectSnapshotIndexes(base)
-	if err != nil {
-		return PatchResult{}, err
-	}
-	targetIndexes, err := collectPlannedIndexes(plan)
-	if err != nil {
-		return PatchResult{}, err
-	}
-	if err := validateDerivedResourceMaintenance(
-		plan,
-		baseConstraints,
-		targetConstraints,
-		baseIndexes,
-		targetIndexes,
-	); err != nil {
-		return PatchResult{}, err
-	}
-	if err := validateTargetIndexes(plan, targetIndexes); err != nil {
-		return PatchResult{}, err
-	}
-	if err := validateConstraintIndexCoexistence(plan, targetConstraints, targetIndexes); err != nil {
-		return PatchResult{}, err
-	}
-	baseGraphType := buildGraphType(plannedObjectsFromSnapshot(base))
-	targetGraphType := buildGraphType(plan.Objects)
 
 	options := map[string]any{"branch": request.Branch, "expectedHead": request.BaseState}
 	if request.Author != nil {
@@ -184,11 +198,13 @@ func (service *Service) patchObjects(
 		return PatchResult{}, err
 	}
 	observability.BusinessStage(ctx, "staged_safety", "", -1, -1)
-	if err := service.validateStagedDataSafety(ctx, transaction, plan); err != nil {
-		return PatchResult{}, err
-	}
-	if err := applyKnowledgeRenameMaintenance(ctx, transaction, plan); err != nil {
-		return PatchResult{}, err
+	if hasOntologyEntries {
+		if err := service.validateStagedDataSafety(ctx, transaction, plan); err != nil {
+			return PatchResult{}, err
+		}
+		if err := applyKnowledgeRenameMaintenance(ctx, transaction, plan); err != nil {
+			return PatchResult{}, err
+		}
 	}
 	knowledgeResult, err := applyKnowledgeExistingBeforeSchema(ctx, transaction, knowledgePlan)
 	if err != nil {
@@ -199,11 +215,13 @@ func (service *Service) patchObjects(
 			return PatchResult{}, AsPublicError(err)
 		}
 	}
-	if err := removeRenamedSourceDefinitionLabels(ctx, transaction, plan); err != nil {
-		return PatchResult{}, err
-	}
-	if err := removeRenamedSourceProperties(ctx, transaction, plan); err != nil {
-		return PatchResult{}, err
+	if hasOntologyEntries {
+		if err := removeRenamedSourceDefinitionLabels(ctx, transaction, plan); err != nil {
+			return PatchResult{}, err
+		}
+		if err := removeRenamedSourceProperties(ctx, transaction, plan); err != nil {
+			return PatchResult{}, err
+		}
 	}
 	if err := createChangedConstraints(ctx, transaction, baseConstraints, targetConstraints, baseGraphType != targetGraphType); err != nil {
 		return PatchResult{}, err

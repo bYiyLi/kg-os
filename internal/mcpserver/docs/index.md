@@ -11,7 +11,7 @@ Use known paths directly and reuse documents already read for the same connectio
 - Read Knowledge objects: `["guides/reading.md","sdk/object/readText.md"]`.
 - Mutate Knowledge objects: `["guides/objects.md","sdk/object/patch.md","guides/errors.md"]`.
 - Graph and Cypher queries: `["guides/graph.md","cypher/index.md","sdk/graph/query.md"]`.
-- Search (Full-text and Managed Semantic): `["cypher/search.md","cypher/procedures-reference.md","sdk/graph/query.md"]`.
+- Search (Full-text and Managed Semantic): `["cypher/search.md","sdk/graph/query.md"]`. Read `cypher/procedures-reference.md` when the selected procedure signature or return columns need clarification.
 - Read versions / history: `["guides/evolution.md"]`, then the actual read method; no Merge pages required.
 - Authorized Merge: `["guides/evolution.md","sdk/evolution/merge/start.md","sdk/evolution/merge/resolve.md","guides/errors.md"]`.
 - Errors or uncertain writes: `["guides/errors.md"]`, then the actual target read method.

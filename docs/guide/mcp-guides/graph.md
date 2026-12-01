@@ -2,8 +2,11 @@
 
 只读 `kgos_query` 允许 `graph.query` 或 `graph.streamQuery`；读写 `kgos_mutate` 可用 `graph.execute` 或 `graph.streamExecute`。所有参数都在 JS 对象中传递，Cypher 本身作为字符串提供。`query.at` 是 StateRef，`execute.branch` 是纯 Branch 名称。
 
+下面示例以已存在且已授权的 `demo` Branch 为目标。实际调用前将 `branch` 替换为当前任务确认的 Branch 名称。
+
 ```js
-const {state}=await evolution.overview();
+const branch = "demo";
+const { state } = await evolution.get({ state: "branch/" + branch });
 return await graph.query({
   at:state,
   cypher:"MATCH (n) RETURN count(n) AS total"
@@ -12,7 +15,7 @@ return await graph.query({
 
 ```js
 const branch="demo"; // 必须是已存在且已授权的隔离测试 Branch
-await evolution.get({state:"branch/"+branch}); // 核对实际目标，不使用默认 Branch
+await evolution.get({state:"branch/"+branch}); // 读取指定 Branch 的 Head
 return await graph.execute({
   branch,
   cypher:"CREATE (:Demo {name:$name}) FINISH",
@@ -28,7 +31,8 @@ return await graph.execute({
 以下是可在 kgos_query 中执行的只读 JavaScript 示例（须先确认 Domain 在目标 State 中存在）：
 
 ```js
-const { state } = await evolution.get({ state: "branch/main" });
+const branch = "demo";
+const { state } = await evolution.get({ state: "branch/" + branch });
 return await graph.query({
   at: state,
   domain: "domain:DevelopmentDelivery",

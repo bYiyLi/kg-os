@@ -11,7 +11,7 @@ description: 在用户要求审核 KG OS 中已保存的知识质量时使用；
 
 沿用已明确的实例、分支、知识对象和覆盖要求；只有仍未确定且会改变读取范围的事项才询问，不自行换实例或扩大范围。用户要求完整审核时，不能自行改成抽样。
 
-通过 `kgos_docs` 直接读取 `guides/reading.md`、`sdk/evolution/get.md`、`sdk/ontology/read.md`、`sdk/object/readText.md` 及 `serverInfo.version`，按所用方法补读所需类型。复用同连接、同版本且完整的已读文档；路径未知才读目录。
+通过 `kgos_docs` 直接读取 `guides/reading.md`、`sdk/evolution/get.md`、`sdk/ontology/read.md`、`sdk/object/readText.md`，从成功响应的 `serverInfo.version` 字段取得运行版本，按所用方法补读所需类型。复用同连接、同版本且完整的已读文档；路径未知才读目录。
 
 检查每次 KG OS 返回的 `code`；仅 `code=ok` 表示该次调用成功。其他返回保留错误信息并记录受影响范围，不能当作空集合或已读完。
 

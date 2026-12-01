@@ -44,6 +44,7 @@ Lithograph v0.3.3 的 identifying Graph Type 上，Property type / required 是 
 - Ontology 确有变化时，复用当前 `BaseRef`、`PropertyBase` 和计划目标值来定位持久化 Binding。既有 Binding 的 `name/title/description` 实际值不变时不执行 `SET`；Definition `kind` 由固定的 Object Kind 决定，不能通过普通 Patch 改成另一种 Kind；其余逻辑字段（类型、约束、索引、必填等）仅按已有 Schema/Constraint/Index 编译规则维护，不因 aggregate 其它字段变化而重写未变的 Binding 元数据。
 - 创建 / 删除 Binding 只处理新增 / 删除的对象；Definition 和 Property rename 更新现有稳定 element ID，不用删除再创建模拟更新。保留用于解析 target ID、删除检查和同事务身份连续性的完整 operation-local mapping，不引入第二份持久化状态或新的公共 API。
 - Domain membership 根据同一目标计划维护 `__kgos_includes` 差量。始终按稳定 Binding element ID 比较真实端点，而非仅比较公共 `includes` 名称：同一 Patch 删除并重新新增同名 Definition/Domain 时，即使公共 Ref 未变，底层 Binding identity 可能变化，必须调整受影响的边。未变端点不执行 Cypher 写入并保留原关系 element ID；仅增删真实变化的关系。删除 Domain/Definition 继续清理相应内部关联，不删除普通 Knowledge。
+- Patch 解析确认没有 Ontology entry 时，复用已完整校验的 baseline，跳过目标模型复制、Graph Type 构建、派生约束/索引比较及模型改名维护；Knowledge mutation 继续使用同一 explicit transaction、expectedHead 和 staged read-back。包含 Ontology entry 的 Patch 仍执行完整目标规划。
 - `validateStagedInternalGraph` 与 `validateStagedSnapshot` 在 Ontology 有变化时仍检查最终 Ontology 的基数、双向覆盖、Schema / Binding 一致性及 target aggregate。纯 Knowledge Patch 已在同一固定 `baseState` 上完整读取并校验原始 Ontology，且不执行 Graph Type、Schema、Binding 或 Domain membership 写入，因此不重复执行 staged Ontology 全量读取与 5 项计数；Knowledge 仍执行独立 staged read-back / canonical equality 校验。混合 Patch 或任何 Ontology 变化仍执行完整 staged Ontology 校验。失败保持 transaction fail-closed/rollback，no-op 保持原 State。
 
 这是一项编译器写入路径修正，不更改 `Ontology`/`Object` 公共语义、存储格式或 Lithograph 的数据库责任。2026-11-09 生产 OOM 排查确认两次非完成 `object.patch` 各有 548/534 次 Lithograph execution，且现行 `syncInternalGraph` 对约 505 个已有 Binding 无条件执行 `SET`；这里修复已验证的冗余调用，**不把全部内存峰值归因于该路径**。在生产规模的隔离 fixture 中测量执行次数、耗时和资源变化；OOM 是否根治须另以可复现的受控资源测试证明，不能仅凭调用数减少声明。具体阶段验收见 [Phase 37](../development/phases/37-incremental-binding-compiler.md)。
@@ -238,3 +239,11 @@ Snapshot 已包含 Graph Type、KG OS Internal Binding、Constraint 和 Index。
 完整 Markdown 仍由现有 Preview Renderer 生成并执行全部资源预算。PreviewMaxItems 默认 50,000、可配置最大 1,000,000。canonical JSON + YAML source materialization 使用 32 MiB source budget：逐对象先计算 JSON，超出剩余额度立即失败，不再渲染该对象 YAML；再检查 YAML，避免把超限正文继续累积到内存。最终 Markdown 另有独立的 32 MiB 上限。相同 Commit 的多个 Branch 只物化一次，但每个实际渲染的 Branch 都计入 source budget；任一 Snapshot/引用校验或预算失败时整份 Overview 失败，不缓存、不返回部分模型。公共 Ontology 渐进读取及 1..100 Ref batch 合同不变；新 Snapshot projection 仅为 internal Kernel/MCP 实现，不新增 MCP Tool、SDK、数据库表或 Lithograph 能力。
 
 完整结果复用现有进程内 Preview Cache，不持久化 Snapshot。Cache identity 为调用 principal 与 SHA-256(Default Branch + 按名称排序的 Branch 名称/Commit Head 集合)；省略 ViewRevision 的请求仍先读取 Default Branch 与 Branch Head 集合以计算指纹，命中后直接复用完整 Markdown 和 ViewRevision，不执行 Snapshot decoder 或 Markdown renderer。Head、Branch 增删/改名或 Default Branch 改变时产生新身份；旧 ViewRevision 仍在原 TTL/容量范围内代表原冻结文档。沿用 PreviewCacheEntries 默认 8、PreviewCacheTTL 默认 10 分钟、principal 隔离和原有淘汰行为；并发冷请求对同一 identity 共享一次构建，等待者取消不影响构建者。服务重启清空缓存，缓存不承担持久化或跨实例一致性。
+
+### Object 批读与 Evolution 投影
+
+Object 读取在一次 State pin 后按 Knowledge Node / Relationship 分组，每组最多 100 个 Ref。内部查询使用独立的参数化 `OPTIONAL MATCH`，各步按 element identity 定位；缺失对象以 null 列交由同一对象 decoder 解释。每个返回值校验实际身份，Relationship 同时校验真实端点和内部节点边界。批量读取保持输入顺序、缺失或非法对象时整批失败。JSON 与 YAML 从同一已验证 Object Value 各渲染一次，结构化和文本入口复用结果，并继续核算合计 8 MiB source budget 与结构化响应预算。
+
+Diff 先依据 scope 选择业务投影，两个 State 均先通过完整 Ontology 一致性校验。Ontology scope 直接比较模型快照；Knowledge scope 从底层公开 Diff 提取变化 Ref，分批读取两端对象；object scope 先以 anchorState 中解析的稳定 identity 收窄目标。History 在一次遍历中复用当前与相邻父快照，按现有 DAG 与 Change 顺序返回结果。公共分页仍以业务 Change 为单位，底层完整 Diff 的物化成本由实际查询测量。
+
+排序时每条 Change 只计算一次既有 canonical key，保留公共 JSON 的同键比较语义。新 Diff / History 游标使用 v2，其 frontier 保存 canonical key 的 SHA-256；继续接受 v1 游标并按原完整 key 验证。Ancestry / Merge 继续使用 v1。游标固定原 State、scope、anchor 和分页位置，Branch 后续移动不改变结果。

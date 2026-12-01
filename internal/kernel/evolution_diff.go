@@ -44,6 +44,7 @@ func (service *Service) EvolutionDiff(ctx context.Context, request EvolutionDiff
 	anchorIdentity := ""
 	resolvedAnchor := ""
 	lastKey := ""
+	cursorVersion := 2
 	offset := 0
 	if request.Cursor != "" {
 		cursor, decodeErr := decodeEvolutionCursor(request.Cursor)
@@ -66,12 +67,13 @@ func (service *Service) EvolutionDiff(ctx context.Context, request EvolutionDiff
 		resolvedAnchor = cursor.Anchor
 		offset = cursor.Offset
 		lastKey = cursor.LastKey
+		cursorVersion = cursor.Version
 	} else {
-		before, err = service.resolveValidEvolutionState(ctx, request.Before)
+		before, err = service.resolveEvolutionState(ctx, request.Before)
 		if err != nil {
 			return EvolutionDiffResult{}, err
 		}
-		after, err = service.resolveValidEvolutionState(ctx, request.After)
+		after, err = service.resolveEvolutionState(ctx, request.After)
 		if err != nil {
 			return EvolutionDiffResult{}, err
 		}
@@ -91,22 +93,21 @@ func (service *Service) EvolutionDiff(ctx context.Context, request EvolutionDiff
 			return EvolutionDiffResult{}, err
 		}
 	}
-	changes, err := service.projectEvolutionDiff(ctx, before, after)
+	changes, err := service.projectEvolutionDiff(ctx, before, after, request.Scope, anchorIdentity, request.Object)
 	if err != nil {
 		return EvolutionDiffResult{}, err
 	}
-	changes = filterEvolutionChanges(changes, request.Scope, anchorIdentity)
-	sort.Slice(changes, func(i, j int) bool { return changeKey(changes[i]) < changeKey(changes[j]) })
+	sortEvolutionChanges(changes)
 
 	start := offset
-	if start, err = validatedChangeOffset(changes, start, lastKey, "Diff"); err != nil {
+	if start, err = validatedVersionedChangeOffset(changes, start, lastKey, "Diff", cursorVersion); err != nil {
 		return EvolutionDiffResult{}, err
 	}
 	end := start + limit
 	if end > len(changes) {
 		end = len(changes)
 	}
-	page := append([]Change(nil), changes[start:end]...)
+	page := append([]Change{}, changes[start:end]...)
 	next := ""
 	if end < len(changes) && len(page) > 0 {
 		expectedAnchorRef := ""
@@ -116,10 +117,10 @@ func (service *Service) EvolutionDiff(ctx context.Context, request EvolutionDiff
 			expectedObjectRef = request.Object.Ref
 		}
 		next, err = encodeEvolutionCursor(evolutionCursor{
-			Version: 1, Op: "diff", BeforeRef: request.Before, Before: before,
+			Version: 2, Op: "diff", BeforeRef: request.Before, Before: before,
 			AfterRef: request.After, After: after, Scope: request.Scope,
 			AnchorRef: expectedAnchorRef, Anchor: resolvedAnchor, Ref: expectedObjectRef,
-			Offset: end, LastKey: changeKey(page[len(page)-1]),
+			Offset: end, LastKey: changeFrontier(page[len(page)-1]),
 		})
 		if err != nil {
 			return EvolutionDiffResult{}, err
@@ -129,31 +130,73 @@ func (service *Service) EvolutionDiff(ctx context.Context, request EvolutionDiff
 	return EvolutionDiffResult{Before: before, After: after, Items: page, Cursor: next}, nil
 }
 
-func (service *Service) projectEvolutionDiff(ctx context.Context, before, after string) ([]Change, error) {
+func (service *Service) projectEvolutionDiff(ctx context.Context, before, after, scope, anchorIdentity string, object *EvolutionObjectFilter) ([]Change, error) {
 	beforeSnapshot, err := service.decodeResolvedSnapshot(ctx, before)
 	if err != nil {
 		return nil, sanitizedConsistencyError(err)
 	}
-	afterSnapshot, err := service.decodeResolvedSnapshot(ctx, after)
-	if err != nil {
-		return nil, sanitizedConsistencyError(err)
+	afterSnapshot := beforeSnapshot
+	if before != after {
+		afterSnapshot, err = service.decodeResolvedSnapshot(ctx, after)
+		if err != nil {
+			return nil, sanitizedConsistencyError(err)
+		}
 	}
-	patch, err := service.database.Diff(ctx, before, after)
-	if err != nil {
-		return nil, AsPublicError(err)
-	}
-	if patch.From != before || patch.To != after {
-		return nil, publicError(CodeInternal, "Lithograph Diff did not preserve pinned State inputs", nil)
-	}
+	return service.projectResolvedEvolutionDiff(ctx, beforeSnapshot, afterSnapshot, scope, anchorIdentity, object)
+}
 
-	changes := projectOntologyChanges(beforeSnapshot, afterSnapshot)
-	knowledge, err := service.projectKnowledgeChanges(ctx, before, after, patch)
-	if err != nil {
-		return nil, err
+// Both snapshots have passed the complete Ontology consistency validation.
+func (service *Service) projectResolvedEvolutionDiff(ctx context.Context, before, after *snapshot, scope, anchorIdentity string, object *EvolutionObjectFilter) ([]Change, error) {
+	ontology := scope == "all" || scope == "ontology"
+	knowledge := scope == "all" || scope == "knowledge"
+	if object != nil {
+		ref, err := ParseObjectRef(object.Ref)
+		if err != nil {
+			return nil, err
+		}
+		_, ontology = ref.Ontology()
+		knowledge = !ontology
 	}
-	changes = append(changes, knowledge...)
-	sort.Slice(changes, func(i, j int) bool { return changeKey(changes[i]) < changeKey(changes[j]) })
-	return changes, nil
+	changes := make([]Change, 0)
+	if ontology {
+		changes = projectOntologyChanges(before, after)
+	}
+	if knowledge {
+		patch, err := service.database.Diff(ctx, before.State, after.State)
+		if err != nil {
+			return nil, AsPublicError(err)
+		}
+		if patch.From != before.State || patch.To != after.State {
+			return nil, publicError(CodeInternal, "Lithograph Diff did not preserve pinned State inputs", nil)
+		}
+		knowledgeAnchor := ""
+		if object != nil {
+			knowledgeAnchor = anchorIdentity
+		}
+		projected, err := service.projectKnowledgeChanges(ctx, before.State, after.State, patch, knowledgeAnchor)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, projected...)
+	}
+	return filterEvolutionChanges(changes, scope, anchorIdentity), nil
+}
+
+// Compute the canonical comparison key once per change, retaining the existing
+// before/after JSON tie-breaker without serializing it in sort comparisons.
+func sortEvolutionChanges(changes []Change) {
+	type keyedChange struct {
+		value Change
+		key   string
+	}
+	keyed := make([]keyedChange, len(changes))
+	for i, change := range changes {
+		keyed[i] = keyedChange{value: change, key: changeKey(change)}
+	}
+	sort.Slice(keyed, func(i, j int) bool { return keyed[i].key < keyed[j].key })
+	for i := range keyed {
+		changes[i] = keyed[i].value
+	}
 }
 
 func projectOntologyChanges(before, after *snapshot) []Change {
@@ -411,41 +454,71 @@ func appendIndexVersion(
 	result[index.Name] = entry
 }
 
-func (service *Service) projectKnowledgeChanges(ctx context.Context, before, after string, patch lithograph.Patch) ([]Change, error) {
+func (service *Service) projectKnowledgeChanges(ctx context.Context, before, after string, patch lithograph.Patch, anchorIdentity string) ([]Change, error) {
 	refs, err := changedKnowledgeRefs(patch)
 	if err != nil {
 		return nil, err
 	}
-	changes := make([]Change, 0)
+	parsed := make([]ObjectRef, 0, len(refs))
 	for _, ref := range refs {
-		parsed, err := ParseObjectRef(ref)
+		value, err := ParseObjectRef(ref)
 		if err != nil {
 			return nil, publicError(CodeInternal, "Lithograph Diff returned an invalid element identity", err)
 		}
-		left, leftOK, err := service.readPublicKnowledgeForDiff(ctx, before, parsed)
-		if err != nil {
-			return nil, err
-		}
-		right, rightOK, err := service.readPublicKnowledgeForDiff(ctx, after, parsed)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case leftOK && !rightOK:
-			changes = append(changes, Change{
-				Change: "delete", Kind: parsed.Kind, Path: "", BeforeRef: ref,
-				Before: publicObjectRaw(left), identity: ref,
-			})
-		case !leftOK && rightOK:
-			changes = append(changes, Change{
-				Change: "add", Kind: parsed.Kind, Path: "", AfterRef: ref,
-				After: publicObjectRaw(right), identity: ref,
-			})
-		case leftOK && rightOK:
-			changes = append(changes, compareKnowledgeObject(ref, parsed.Kind, left, right)...)
+		if anchorIdentity == "" || ref == anchorIdentity {
+			parsed = append(parsed, value)
 		}
 	}
+	changes := make([]Change, 0)
+	for start := 0; start < len(parsed); start += maxBatchRefs {
+		batch := parsed[start:min(start+maxBatchRefs, len(parsed))]
+		leftValues, err := service.readKnowledgeObjects(ctx, before, batch)
+		if err != nil {
+			return nil, err
+		}
+		rightValues, err := service.readKnowledgeObjects(ctx, after, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, value := range batch {
+			ref := value.String()
+			parsed := value
+			left, leftOK, err := publicKnowledgeDiffValue(leftValues[ref])
+			if err != nil {
+				return nil, err
+			}
+			right, rightOK, err := publicKnowledgeDiffValue(rightValues[ref])
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case leftOK && !rightOK:
+				changes = append(changes, Change{
+					Change: "delete", Kind: parsed.Kind, Path: "", BeforeRef: ref,
+					Before: publicObjectRaw(left), identity: ref,
+				})
+			case !leftOK && rightOK:
+				changes = append(changes, Change{
+					Change: "add", Kind: parsed.Kind, Path: "", AfterRef: ref,
+					After: publicObjectRaw(right), identity: ref,
+				})
+			case leftOK && rightOK:
+				changes = append(changes, compareKnowledgeObject(ref, parsed.Kind, left, right)...)
+			}
+		}
+
+	}
 	return changes, nil
+}
+
+func publicKnowledgeDiffValue(item knowledgeRead) (ObjectValue, bool, error) {
+	if item.Err == nil {
+		return item.Value, true, nil
+	}
+	if AsPublicError(item.Err).Code == CodeObjectNotFound || errors.Is(item.Err, errInternalKnowledgeObject) {
+		return ObjectValue{}, false, nil
+	}
+	return ObjectValue{}, false, item.Err
 }
 
 func changedKnowledgeRefs(patch lithograph.Patch) ([]string, error) {
@@ -509,14 +582,7 @@ func changedKnowledgeRefs(patch lithograph.Patch) ([]string, error) {
 
 func (service *Service) readPublicKnowledgeForDiff(ctx context.Context, state string, ref ObjectRef) (ObjectValue, bool, error) {
 	value, err := service.readKnowledgeObject(ctx, state, ref)
-	if err == nil {
-		return value, true, nil
-	}
-	public := AsPublicError(err)
-	if public.Code == CodeObjectNotFound || errors.Is(err, errInternalKnowledgeObject) {
-		return ObjectValue{}, false, nil
-	}
-	return ObjectValue{}, false, err
+	return publicKnowledgeDiffValue(knowledgeRead{Value: value, Err: err})
 }
 
 func compareKnowledgeObject(ref string, kind ObjectKind, before, after ObjectValue) []Change {

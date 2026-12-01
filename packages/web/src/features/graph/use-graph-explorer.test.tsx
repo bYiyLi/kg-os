@@ -163,12 +163,11 @@ it("uses real relationships already included with ranked keyword results without
 });
 
 it("keeps recent browsing nodes when their connection read fails and retries only those connections", async () => {
-  vi.mocked(connectKnowledge)
-    .mockRejectedValueOnce(new Error("Unavailable"))
-    .mockResolvedValueOnce(linked("n:1", "n:2"));
+  vi.mocked(connectKnowledge).mockResolvedValueOnce(linked("n:1", "n:2"));
   vi.mocked(searchKnowledge).mockResolvedValue({
     data: mergeGraph(graph("n:1"), graph("n:2")),
-    routes: [{ kind: "recent", status: "ok", count: 2, limited: false }]
+    routes: [{ kind: "recent", status: "ok", count: 2, limited: false }],
+    linksFailed: true
   });
   await act(async () => {
     await explorer.search("");
@@ -182,19 +181,13 @@ it("keeps recent browsing nodes when their connection read fails and retries onl
   expect(explorer.linksFailed).toBe(false);
   expect(explorer.data.relationships).toHaveLength(1);
   expect(searchKnowledge).toHaveBeenCalledOnce();
-  expect(connectKnowledge).toHaveBeenCalledTimes(2);
+  expect(connectKnowledge).toHaveBeenCalledOnce();
 });
 
 it("a new search aborts late recent connections instead of merging them into the next scene", async () => {
-  const firstLinks = pending<GraphData>();
-  vi.mocked(connectKnowledge)
-    .mockReturnValueOnce(firstLinks.promise)
-    .mockResolvedValue(emptyGraph());
+  const firstLinks = pending<KnowledgeSearchResult>();
   vi.mocked(searchKnowledge)
-    .mockResolvedValueOnce({
-      data: graph("n:1"),
-      routes: [{ kind: "recent", status: "ok", count: 1, limited: false }]
-    })
+    .mockReturnValueOnce(firstLinks.promise)
     .mockResolvedValueOnce(result(graph("n:3")));
   act(() => {
     void explorer.search("");
@@ -202,15 +195,18 @@ it("a new search aborts late recent connections instead of merging them into the
   await act(async () => {
     await Promise.resolve();
   });
-  const signal = vi.mocked(connectKnowledge).mock.calls[0]?.[3];
+  const signal = vi.mocked(searchKnowledge).mock.calls[0]?.[3].signal;
   await act(async () => {
     await explorer.search("second");
   });
   await act(async () => {
-    firstLinks.resolve(linked("n:1", "n:2"));
+    firstLinks.resolve({
+      data: linked("n:1", "n:2"),
+      routes: [{ kind: "recent", status: "ok", count: 1, limited: false }]
+    });
     await firstLinks.promise;
   });
-  expect(scopedAbortSignal(signal)?.aborted).toBe(true);
+  expect(signal?.aborted).toBe(true);
   expect(explorer.data.nodes.map((node) => node.id)).toEqual(["n:3"]);
   expect(explorer.data.relationships).toHaveLength(0);
 });
