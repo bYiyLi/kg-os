@@ -187,6 +187,9 @@ jobs:
     if: needs.prepare.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Check out generated public metadata
         uses: actions/checkout@v7
@@ -273,11 +276,46 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Wait for exact sealed artifact in GitHub API
+        if: vars.KGOS_BINARY_DISTRIBUTION_APPROVED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.candidate.outputs.artifact-digest }}
+          ARTIFACT_NAME: kgos-candidate-${{ needs.prepare.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "${ARTIFACT_DIGEST#sha256:}" =~ ^[0-9a-f]{64}$ ]]
+          for attempt in {1..12}; do
+            if metadata=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq ".artifacts[] | select(.id == $ARTIFACT_ID)" 2>"$RUNNER_TEMP/kgos-artifact-api.log"); then
+              if [[ -n "$metadata" ]]; then
+                if node -e '
+                  const [raw, id, name, digest, run, revision] = process.argv.slice(1);
+                  const artifact = JSON.parse(raw);
+                  if (artifact.id !== Number(id) || artifact.name !== name ||
+                      artifact.digest !== digest || artifact.expired !== false ||
+                      artifact.workflow_run?.id !== Number(run) ||
+                      artifact.workflow_run.head_sha !== revision) process.exit(1);
+                ' "$metadata" "$ARTIFACT_ID" "$ARTIFACT_NAME" "sha256:${ARTIFACT_DIGEST#sha256:}" "$GITHUB_RUN_ID" "$GITHUB_SHA" 2>/dev/null; then
+                  exit 0
+                fi
+                echo "::error::CANDIDATE_ARTIFACT_IDENTITY_MISMATCH"
+                exit 1
+              fi
+            fi
+            sleep 5
+          done
+          echo "::error::CANDIDATE_ARTIFACT_NOT_VISIBLE"
+          exit 1
       - name: Download sealed artifact to verify real handoff
         if: vars.KGOS_BINARY_DISTRIBUTION_APPROVED == 'true'
         uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ steps.candidate.outputs.artifact-id }}
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: ${{ runner.temp }}/candidate-roundtrip
           merge-multiple: true
           digest-mismatch: error

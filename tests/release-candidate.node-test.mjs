@@ -1,6 +1,6 @@
 // cspell:words diffids opencontainers
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -415,6 +415,98 @@ test("candidate verifies real archive, Plugin, source locks, workflow ancestry a
       if (value === undefined) Reflect.deleteProperty(process.env, key);
       else process.env[key] = value;
     }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate handoff waits for exact artifact visibility and fails closed on mismatch", async () => {
+  const workflow = await readFile(join(source, "distribution/.github/workflows/ci.yml"), "utf8");
+  const step = workflow.split("      - name: Wait for exact sealed artifact in GitHub API\n")[1];
+  assert.ok(step);
+  const [wait, download] = step.split(
+    "      - name: Download sealed artifact to verify real handoff\n"
+  );
+  assert.ok(wait && download);
+  assert.ok(workflow.includes("permissions:\n      contents: read\n      actions: read"));
+  for (const setting of [
+    "artifact-ids: ${{ steps.candidate.outputs.artifact-id }}",
+    "run-id: ${{ github.run_id }}",
+    "github-token: ${{ github.token }}",
+    "repository: ${{ github.repository }}",
+    "digest-mismatch: error",
+    'node scripts/release-candidate.mjs check-files "$RUNNER_TEMP/candidate-roundtrip"'
+  ]) {
+    assert.ok(download.includes(setting), setting);
+  }
+  const script = wait
+    .split("        run: |\n")[1]
+    .split("\n")
+    .map((line) => line.slice(10))
+    .join("\n");
+  const directory = await mkdtemp(join(tmpdir(), "kgos-artifact-visibility-"));
+  try {
+    const fixture = join(directory, "artifact.json");
+    const log = join(directory, "requests.log");
+    await writeFile(
+      join(directory, "gh"),
+      '#!/bin/sh\nprintf "%s\\n" "$*" >> "$REQUEST_LOG"\nif [ "$MODE" = delayed ] && [ "$(wc -l < "$REQUEST_LOG")" -eq 1 ]; then exit 0; fi\nif [ "$MODE" != unavailable ]; then cat "$ARTIFACT_FIXTURE"; fi\n',
+      { mode: 0o755 }
+    );
+    await writeFile(join(directory, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const digest = "a".repeat(64);
+    const publicSha = "b".repeat(40);
+    const name = `kgos-candidate-${revision}-123-2`;
+    const artifact = {
+      id: 456,
+      name,
+      digest: `sha256:${digest}`,
+      expired: false,
+      workflow_run: { id: 123, head_sha: publicSha }
+    };
+    const run = async (mode, data, expectedCode, expectedCalls, error = "") => {
+      await writeFile(fixture, JSON.stringify(data));
+      await writeFile(log, "");
+      const result = spawnSync("bash", ["-c", script], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          MODE: mode,
+          ARTIFACT_FIXTURE: fixture,
+          REQUEST_LOG: log,
+          ARTIFACT_ID: "456",
+          ARTIFACT_DIGEST: digest,
+          ARTIFACT_NAME: name,
+          GITHUB_REPOSITORY: "bYiyLi/kg-releases",
+          GITHUB_RUN_ID: "123",
+          GITHUB_SHA: publicSha,
+          RUNNER_TEMP: directory
+        }
+      });
+      assert.equal(result.status, expectedCode, result.stderr);
+      if (error) assert.ok(result.stdout.includes(error), result.stdout);
+      const calls = (await readFile(log, "utf8")).trim().split("\n");
+      assert.equal(calls.length, expectedCalls);
+      assert.ok(
+        calls.every(
+          (call) =>
+            call.includes("repos/bYiyLi/kg-releases/actions/runs/123/artifacts?per_page=100") &&
+            call.includes("select(.id == 456)")
+        )
+      );
+    };
+    await run("delayed", artifact, 0, 2);
+    for (const bad of [
+      { ...artifact, digest: `sha256:${"c".repeat(64)}` },
+      { ...artifact, expired: true },
+      { ...artifact, name: "other-candidate" },
+      { ...artifact, workflow_run: { ...artifact.workflow_run, id: 124 } },
+      { ...artifact, workflow_run: { ...artifact.workflow_run, head_sha: revision } }
+    ]) {
+      await run("visible", bad, 1, 1, "CANDIDATE_ARTIFACT_IDENTITY_MISMATCH");
+    }
+    await run("unavailable", artifact, 1, 12, "CANDIDATE_ARTIFACT_NOT_VISIBLE");
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
