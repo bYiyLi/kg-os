@@ -38,6 +38,7 @@ const officialSkillFiles = [
   "plugins/kgos/skills/design-ontology/references/ufo.md",
   "plugins/kgos/skills/kgos-doctor/SKILL.md",
   "plugins/kgos/skills/kgos-doctor/assets/global-ai-guidance.md",
+  "plugins/kgos/skills/kgos-doctor/references/ontology-fit.md",
   "plugins/kgos/skills/kgos-ontology-implementation/SKILL.md",
   "plugins/kgos/skills/kgos-ontology-implementation/assets/ontology-definition.md",
   "plugins/kgos/skills/kgos-ontology-implementation/references/kgos-conversion-rules.md",

@@ -321,7 +321,8 @@ func (h *storeHandler) Handle(ctx context.Context, rec slog.Record) error {
 				fields["tool"] = name
 			}
 		case "stage":
-			if item.Event != "business.operation.stage" || safePatchStage(attr.Value.String()) {
+			if item.Event == "business.operation.stage" && safePatchStage(attr.Value.String()) ||
+				item.Event == "mcp.transport.stage" && safeMCPTransportStage(attr.Value.String()) {
 				if len(attr.Value.String()) <= 160 {
 					fields["stage"] = attr.Value.String()
 				}
@@ -330,11 +331,12 @@ func (h *storeHandler) Handle(ctx context.Context, rec slog.Record) error {
 			if item.Event == "business.operation.stage" && statePattern.MatchString(attr.Value.String()) {
 				fields["base_state"] = attr.Value.String()
 			}
-		case "route", "method", "operation", "outcome", "error_code", "cause_class", "auth_kind", "decision", "target_kind", "result_state":
+		case "route", "method", "operation", "outcome", "error_code", "cause_class", "auth_kind", "decision", "target_kind", "result_state",
+			"logical_outcome", "transport_outcome", "write_error_class", "response_write_outcome", "request_context_outcome":
 			if len(attr.Value.String()) <= 160 {
 				fields[attr.Key] = attr.Value.String()
 			}
-		case "duration_ms", "status", "affected_count", "node_count", "relationship_count":
+		case "duration_ms", "status", "response_bytes", "affected_count", "node_count", "relationship_count":
 			if attr.Value.Kind() == slog.KindInt64 {
 				if attr.Key != "node_count" && attr.Key != "relationship_count" ||
 					item.Event == "business.operation.stage" && attr.Value.Int64() >= 0 && attr.Value.Int64() <= 1000000 {

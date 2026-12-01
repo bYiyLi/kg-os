@@ -40,20 +40,41 @@ func TestHTTPMiddlewarePanicRetainsErrorMetricsAndPropagatesPanic(t *testing.T) 
 	handler := HTTPMiddleware(observer, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("private-handler-panic")
 	}))
+	response := httptest.NewRecorder()
 	func() {
 		defer func() {
 			if recovered := recover(); recovered != "private-handler-panic" {
 				t.Fatalf("panic swallowed or replaced: %v", recovered)
 			}
 		}()
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/graph/execute", nil))
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/graph/execute", nil))
 	}()
 	stats := observer.Snapshot()
 	if stats.HTTP.RequestsTotal != 1 || stats.HTTP.Non2xxTotal != 1 || stats.HTTP.InFlight != 0 {
 		t.Fatalf("panic lost in-flight/error metrics: %+v", stats.HTTP)
 	}
-	if len(parsedLines(t, output.String())) != 1 || output.Len() == 0 {
-		t.Fatal("panic not safely observed")
+	// A panic emits one exception event and one request access event. They
+	// are distinct diagnostics for the same request, not duplicate records.
+	lines := parsedLines(t, output.String())
+	if len(lines) != 2 {
+		t.Fatalf("panic should emit one panic event and one request event; got %d: %#v", len(lines), lines)
+	}
+	requestID := response.Header().Get(RequestIDHeader)
+	if requestID == "" {
+		t.Fatal("panic response lost the server-generated request ID")
+	}
+	panicEvent, requestEvent := lines[0], lines[1]
+	if panicEvent["event"] != "http.handler.panic" || panicEvent["component"] != "http" ||
+		panicEvent["level"] != "ERROR" || panicEvent["cause_class"] != "panic" ||
+		panicEvent["request_id"] != requestID {
+		t.Fatalf("panic diagnostic is incomplete or uncorrelated: %#v", panicEvent)
+	}
+	if requestEvent["event"] != "http.request.finished" || requestEvent["component"] != "http" ||
+		requestEvent["level"] != "ERROR" || requestEvent["request_id"] != requestID ||
+		requestEvent["route"] != "api" || requestEvent["operation"] != "graph.execute" ||
+		requestEvent["method"] != "POST" || requestEvent["outcome"] != "error" ||
+		requestEvent["status"] != float64(http.StatusInternalServerError) {
+		t.Fatalf("request access event is incomplete or uncorrelated: %#v", requestEvent)
 	}
 	if bytes.Contains(output.Bytes(), []byte("private-handler-panic")) {
 		t.Fatal("panic payload leaked into access logs")

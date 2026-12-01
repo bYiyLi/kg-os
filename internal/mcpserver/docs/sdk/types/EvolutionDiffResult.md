@@ -15,15 +15,6 @@ export interface EvolutionDiffResult {
 }
 ```
 
-## Fields
-
-| Name      | Type                | Notes                                                                                 |
-| --------- | ------------------- | ------------------------------------------------------------------------------------- |
-| `before`  | `ResolvedState`     | Resolved immutable Commit for the before-Snapshot.                                    |
-| `after`   | `ResolvedState`     | Resolved immutable Commit for the after-Snapshot.                                     |
-| `items`   | `EvolutionChange[]` | Items returned for this result or page.                                               |
-| `cursor?` | `string`            | Opaque continuation token returned by a preceding page; reuse the same query context. |
-
 ## Related types
 
 - `sdk/types/EvolutionChange.md`

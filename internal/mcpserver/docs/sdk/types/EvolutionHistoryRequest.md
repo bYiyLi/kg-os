@@ -17,16 +17,6 @@ export interface EvolutionHistoryRequest {
 }
 ```
 
-## Fields
-
-| Name      | Type                    | Notes                                                                                  |
-| --------- | ----------------------- | -------------------------------------------------------------------------------------- |
-| `root`    | `StateRef`              | StateRef whose reachable history/ancestors are traversed.                              |
-| `scope`   | `string`                | Public history/diff scope: all, ontology, knowledge or object.                         |
-| `object?` | `EvolutionObjectFilter` | When scope=object, provide an anchor State and canonical public Object ref.            |
-| `limit?`  | `number`                | Maximum number of items on this page. Must satisfy the server's method-specific range. |
-| `cursor?` | `string`                | Opaque continuation token returned by a preceding page; reuse the same query context.  |
-
 ## Related types
 
 - `sdk/types/EvolutionObjectFilter.md`

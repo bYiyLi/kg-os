@@ -11,13 +11,6 @@ export interface MergeSession extends MergeSessionSummary {
 }
 ```
 
-## Fields
-
-| Name         | Type                 | Notes                                                        |
-| ------------ | -------------------- | ------------------------------------------------------------ |
-| `status`     | `MergeSessionStatus` | Merge state: up_to_date, fast_forward, conflicted, or ready. |
-| `unresolved` | `number`             | Number of remaining unresolved conflicts.                    |
-
 ## Related types
 
 - `sdk/types/MergeSessionStatus.md`

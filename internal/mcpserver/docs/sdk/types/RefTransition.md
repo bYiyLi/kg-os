@@ -10,10 +10,3 @@ export interface RefTransition {
   to: string;
 }
 ```
-
-## Fields
-
-| Name   | Type     | Notes                                                      |
-| ------ | -------- | ---------------------------------------------------------- |
-| `from` | `string` | Original public Object Ref before a Patch identity change. |
-| `to`   | `string` | Replacement public Object Ref after that Patch.            |

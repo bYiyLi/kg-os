@@ -12,7 +12,7 @@ import (
 
 // Failures while reading a pinned Snapshot must propagate rather than
 // silently rendering a valid-looking but incomplete Ontology document.
-func TestPhase16PreviewPinnedScopeFailuresAndNoPartialResults(t *testing.T) {
+func TestPhase39PreviewPinnedSnapshotFailuresAndNoPartialResults(t *testing.T) {
 	rt := phase16Runtime(t)
 	ctx := context.Background()
 	overview, err := rt.Kernel.EvolutionOverview(ctx)
@@ -20,41 +20,25 @@ func TestPhase16PreviewPinnedScopeFailuresAndNoPartialResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	builder := previewBuilder{kernel: rt.Kernel, maxItems: 8}
-	if _, err := builder.snapshot(ctx, "main", "branch/main"); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
+	if _, err := builder.snapshot(ctx, "branch/main"); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
 		t.Fatalf("mutable Head accepted: %v", err)
 	}
-	if _, err := builder.snapshot(ctx, "main", "commit/"+strings.Repeat("0", 64)); err == nil {
-		t.Fatal("nonexistent immutable Head was rendered")
+	for _, badState := range []string{"commit/not-hex", "commit/" + strings.Repeat("0", 64)} {
+		if _, err := builder.snapshot(ctx, badState); err == nil {
+			t.Errorf("accepted invalid/nonexistent immutable Commit %s", badState)
+		}
 	}
-	current, err := builder.snapshot(ctx, "main", overview.State)
+	current, err := builder.snapshot(ctx, overview.State)
 	if err != nil {
 		t.Fatalf("valid Snapshot rejected: %v", err)
 	}
 	if current.commit.State != overview.State || current.head != overview.State {
 		t.Fatal("pinned snapshot not the requested State")
 	}
-	if _, err := builder.paginate(ctx, "commit/"+strings.Repeat("0", 64), ""); err == nil {
-		t.Fatal("invalid Ontology Snapshot accepted")
-	}
-	if _, err := builder.paginate(ctx, overview.State, "domain:Nonexistent"); err == nil {
-		t.Fatal("unknown Domain represented as complete collection")
-	}
-	if _, _, err := builder.loadBodies(ctx, overview.State, []string{"node:Absent"}); err == nil {
-		t.Fatal("missing Ontology canonical text/value silently accepted")
-	}
-	if _, _, err := builder.loadBodies(ctx, "commit/"+strings.Repeat("0", 64), []string{"node:Absent"}); err == nil {
-		t.Fatal("invalid State canonical body request accepted")
-	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := builder.snapshot(cancelled, "main", overview.State); err == nil {
+	if _, err := builder.snapshot(cancelled, overview.State); err == nil {
 		t.Fatal("cancelled Snapshot request yielded partial result")
-	}
-	if _, err := builder.paginate(cancelled, overview.State, ""); err == nil {
-		t.Fatal("cancelled pagination request yielded partial Ontology")
-	}
-	if _, _, err := builder.loadBodies(cancelled, overview.State, []string{"node:Absent"}); err == nil {
-		t.Fatal("cancelled canonical body read succeeded")
 	}
 	service, err := New(rt.Kernel, Options{Token: "auth-for-preview-failure", PreviewMaxItems: 1})
 	if err != nil {
@@ -75,7 +59,7 @@ func TestPhase16PreviewPinnedScopeFailuresAndNoPartialResults(t *testing.T) {
 	}
 }
 
-func TestPhase16PreviewSourceBudgetFailsBeforeMaterializingDocument(t *testing.T) {
+func TestPhase39PreviewSourceBudgetFailsBeforeMaterializingDocument(t *testing.T) {
 	rt := phase16Runtime(t)
 	ctx := context.Background()
 	before, err := rt.Kernel.EvolutionOverview(ctx)
@@ -94,29 +78,38 @@ func TestPhase16PreviewSourceBudgetFailsBeforeMaterializingDocument(t *testing.T
 		t.Fatal(err)
 	}
 	builder := previewBuilder{kernel: rt.Kernel, maxItems: 100}
-	items, err := builder.paginate(ctx, after.State, "")
+	snapshot, err := builder.snapshot(ctx, after.State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := ""
-	for _, item := range items {
-		if item.Kind == kernel.KindNodeDefinition && item.Name == "SourceBudgeted" {
-			ref = item.Ref
-			break
+	found := false
+	for _, item := range snapshot.definitions {
+		if item.summary.Name == "SourceBudgeted" {
+			found = true
+			if item.body == "" || item.sourceBytes <= 0 {
+				t.Fatal("Snapshot projection omitted canonical body or source size")
+			}
 		}
 	}
-	if ref == "" {
+	if !found {
 		t.Fatal("test Ontology Definition was not materialized")
 	}
+	earlyBudget := 8
+	earlyBuilder := previewBuilder{kernel: rt.Kernel, maxItems: 100, remainingBytes: &earlyBudget}
+	if _, err := earlyBuilder.snapshot(ctx, after.State); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
+		t.Fatalf("Snapshot materialization exceeded source budget without early failure: %v", err)
+	}
+	if earlyBudget != 8 {
+		t.Fatalf("failed materialization consumed caller budget: %d", earlyBudget)
+	}
 	budget := 8
-	builder.remainingBytes = &budget
-	if _, _, err := builder.loadBodies(ctx, after.State, []string{ref}); err == nil ||
-		!strings.Contains(err.Error(), "RESOURCE_ERROR") {
+	limited := previewBuilder{remainingBytes: &budget}
+	if err := limited.consumeSourceBudget(snapshot); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
 		t.Fatalf("canonical source oversized for budget, got %v", err)
 	}
 	budget = maxMarkdownBytes
-	texts, values, err := builder.loadBodies(ctx, after.State, []string{ref})
-	if err != nil || texts[ref] == "" || len(values[ref]) == 0 || budget >= maxMarkdownBytes {
-		t.Fatalf("valid canonical source was not loaded with sufficient budget: %v", err)
+	limited.remainingBytes = &budget
+	if err := limited.consumeSourceBudget(snapshot); err != nil || budget >= maxMarkdownBytes {
+		t.Fatalf("valid canonical source was not charged within the budget: remaining=%d err=%v", budget, err)
 	}
 }

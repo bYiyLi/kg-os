@@ -34,10 +34,12 @@ const (
 // middleware has run. Share its trusted classification with the outer HTTP
 // completion observer; a child context value alone would not propagate back.
 type surfaceTracker struct {
-	mu              sync.RWMutex
-	value           string
-	streamOutcome   string
-	streamErrorCode string
+	mu               sync.RWMutex
+	value            string
+	streamOutcome    string
+	streamErrorCode  string
+	requestOutcome   string
+	requestErrorCode string
 }
 
 type Observer struct {
@@ -161,6 +163,7 @@ func SetStreamResult(ctx context.Context, outcome, code string) {
 	} else {
 		tracker.streamErrorCode = ""
 	}
+	recordRequestResultLocked(tracker, outcome, code)
 }
 
 func StreamResult(ctx context.Context) (string, string) {
@@ -173,11 +176,53 @@ func StreamResult(ctx context.Context) (string, string) {
 	return tracker.streamOutcome, tracker.streamErrorCode
 }
 
+// SetToolResult records the logical MCP result separately from HTTP status.
+// The first observed failure is sticky across later Tool/stream successes.
+func SetToolResult(ctx context.Context, outcome, code string) {
+	if outcome != "succeeded" && outcome != "error" {
+		return
+	}
+	tracker, ok := ctx.Value(surfaceTrackerKey).(*surfaceTracker)
+	if !ok {
+		return
+	}
+	tracker.mu.Lock()
+	recordRequestResultLocked(tracker, outcome, code)
+	tracker.mu.Unlock()
+}
+
+func recordRequestResultLocked(tracker *surfaceTracker, outcome, code string) {
+	if tracker.requestOutcome == "error" {
+		return
+	}
+	if outcome == "error" {
+		tracker.requestOutcome = "error"
+		tracker.requestErrorCode = SafeCode(code)
+		return
+	}
+	if tracker.requestOutcome == "" {
+		tracker.requestOutcome = "succeeded"
+	}
+}
+
+// RequestResult combines actual Tool and stream terminal results. It never
+// infers MCP business success from HTTP 200 or a response write.
+func RequestResult(ctx context.Context) (string, string) {
+	tracker, ok := ctx.Value(surfaceTrackerKey).(*surfaceTracker)
+	if !ok {
+		return "", ""
+	}
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+	return tracker.requestOutcome, tracker.requestErrorCode
+}
+
 // Required diagnostic events survive KGOS_LOG_LEVEL filtering. This list is
 // intentionally narrow: successful static/health/polling traffic stays quiet.
 func requiredDiagnosticEvent(event string) bool {
 	switch event {
-	case "http.request.finished", "mcp.tool.started", "mcp.tool.finished",
+	case "http.request.finished", "http.response.write_failed", "http.request.context_cancelled", "http.handler.panic",
+		"mcp.transport.started", "mcp.transport.finished", "mcp.transport.stage", "mcp.tool.started", "mcp.tool.finished",
 		"business.operation.started", "business.operation.stage", "business.operation.finished",
 		"security.authorization.decided", "runtime.starting", "runtime.started",
 		"runtime.stopped", "runtime.initialized", "runtime.init.failed",
@@ -185,6 +230,80 @@ func requiredDiagnosticEvent(event string) bool {
 		return true
 	}
 	return false
+}
+
+func safeMCPTransportStage(stage string) bool {
+	switch stage {
+	case "origin_check", "authorization", "route_check", "concurrency_admission", "protocol_dispatch":
+		return true
+	}
+	return false
+}
+
+func safeMCPTransportOutcome(outcome string) bool {
+	switch outcome {
+	case "allowed", "rejected", "unavailable", "admitted", "entered", "returned", "busy", "cancelled", "timeout", "panic":
+		return true
+	}
+	return false
+}
+
+func safeMCPAuthKind(kind string) bool {
+	switch kind {
+	case "none", "malformed_bearer", "bearer", "instance_bearer", "oauth_access_token":
+		return true
+	}
+	return false
+}
+
+func safeDiagnosticCause(cause string) bool {
+	switch cause {
+	case "origin_not_allowed", "credential_missing", "credential_malformed", "credential_invalid",
+		"authorization_backend_unavailable", "route_mismatch", "concurrency_limit",
+		"request_context_cancelled", "execution_deadline_exceeded", "execution_cancelled",
+		"peer_closed", "deadline_exceeded", "network_write_error", "short_write", "write_failed", "panic":
+		return true
+	}
+	return false
+}
+
+// MCPTransportStarted and MCPTransportStage expose only fixed transport stages;
+// credentials, headers, method metadata and request bodies are never recorded.
+func MCPTransportStarted(ctx context.Context) {
+	Log(ctx, slog.LevelInfo, "mcp", "mcp.transport.started")
+}
+
+func MCPTransportStage(ctx context.Context, stage, outcome, authKind, causeClass string) {
+	if !safeMCPTransportStage(stage) || !safeMCPTransportOutcome(outcome) {
+		return
+	}
+	level := slog.LevelInfo
+	if outcome == "rejected" || outcome == "unavailable" {
+		level = slog.LevelWarn
+	}
+	fields := []slog.Attr{slog.String("stage", stage), slog.String("outcome", outcome)}
+	if authKind != "" && safeMCPAuthKind(authKind) {
+		fields = append(fields, slog.String("auth_kind", authKind))
+	}
+	if causeClass != "" && safeDiagnosticCause(causeClass) {
+		fields = append(fields, slog.String("cause_class", causeClass))
+	}
+	Log(ctx, level, "mcp", "mcp.transport.stage", fields...)
+}
+
+func MCPTransportFinished(ctx context.Context, outcome, causeClass string) {
+	if !safeMCPTransportOutcome(outcome) {
+		return
+	}
+	level := slog.LevelInfo
+	if outcome != "returned" {
+		level = slog.LevelWarn
+	}
+	fields := []slog.Attr{slog.String("transport_outcome", outcome)}
+	if causeClass != "" && safeDiagnosticCause(causeClass) {
+		fields = append(fields, slog.String("cause_class", causeClass))
+	}
+	Log(ctx, level, "mcp", "mcp.transport.finished", fields...)
 }
 
 // Tool names are supplied by registered handlers, not by MCP arguments.
@@ -253,7 +372,7 @@ func (o *Observer) Log(ctx context.Context, level slog.Level, component, event s
 		attrs = append(attrs, slog.String("trace_id", traceID), slog.String("span_id", spanID))
 	}
 	attrs = append(attrs, fields...)
-	if o.store != nil && level < o.level && requiredDiagnosticEvent(event) {
+	if level < o.level && requiredDiagnosticEvent(event) {
 		// slog.Logger checks Handler.Enabled before calling Handle. Required
 		// records bypass only that level gate; storeHandler still applies its
 		// strict field allowlist before queueing.
@@ -369,17 +488,19 @@ func (o *Observer) ToolStart() {
 func (o *Observer) ToolStarted(ctx context.Context, name string) {
 	o.ToolStart()
 	name = safeToolName(name)
-	if o == nil || o.store == nil || name == "" {
+	if o == nil || name == "" {
 		return
 	}
-	traceID, _ := activeSpanID(ctx)
-	o.store.ToolStart(requestRecord{
-		Time: time.Now(), RunID: o.runID, RequestID: RequestID(ctx),
-		TraceID: traceID, Tool: name,
-	})
+	if o.store != nil {
+		traceID, _ := activeSpanID(ctx)
+		o.store.ToolStart(requestRecord{
+			Time: time.Now(), RunID: o.runID, RequestID: RequestID(ctx),
+			TraceID: traceID, Tool: name,
+		})
+	}
 	o.Log(ctx, slog.LevelInfo, "mcp", "mcp.tool.started", slog.String("tool", name))
 }
-func (o *Observer) Tool(ctx context.Context, name, code string, elapsed time.Duration) {
+func (o *Observer) Tool(ctx context.Context, name, code string, elapsed time.Duration, causes ...string) {
 	if o == nil {
 		return
 	}
@@ -393,6 +514,10 @@ func (o *Observer) Tool(ctx context.Context, name, code string, elapsed time.Dur
 	fields := []slog.Attr{slog.String("tool", name), slog.String("outcome", outcome), slog.Int64("duration_ms", elapsed.Milliseconds())}
 	if code != "" {
 		fields = append(fields, slog.String("error_code", code))
+	}
+	SetToolResult(ctx, outcome, code)
+	if len(causes) > 0 && safeDiagnosticCause(causes[0]) {
+		fields = append(fields, slog.String("cause_class", causes[0]))
 	}
 	o.Log(ctx, level, "mcp", "mcp.tool.finished", fields...)
 	SpanOutcome(trace.SpanFromContext(ctx), outcome)

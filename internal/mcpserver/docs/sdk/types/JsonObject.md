@@ -9,12 +9,6 @@ export interface JsonObject {
 }
 ```
 
-## Fields
-
-| Name            | Type        | Notes                                                               |
-| --------------- | ----------- | ------------------------------------------------------------------- |
-| `[key: string]` | `JsonValue` | Any string-keyed property with a recursively JSON-compatible value. |
-
 ## Related types
 
 - `sdk/types/JsonValue.md`

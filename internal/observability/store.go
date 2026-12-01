@@ -381,7 +381,7 @@ func (s *Store) Log(e logRecord) {
 		e.Fields = "{}"
 	}
 	kind := "log"
-	if e.Event == "business.operation.stage" {
+	if e.Event == "business.operation.stage" || e.Event == "mcp.transport.stage" {
 		kind = "stage_log"
 	} else if requiredDiagnosticEvent(e.Event) {
 		kind = "required_log"

@@ -8,9 +8,3 @@ export interface MergeGetRequest {
   session: string;
 }
 ```
-
-## Fields
-
-| Name      | Type     | Notes                                                                      |
-| --------- | -------- | -------------------------------------------------------------------------- |
-| `session` | `string` | Identifier of a Merge Session; retrieve it before resolving or finalizing. |

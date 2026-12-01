@@ -187,27 +187,18 @@ function renderType(name) {
   const decl = declarations.get(name);
   const desc = description(decl);
   if (!desc) throw new Error("Missing TypeDoc/TSDoc description: " + name);
-  const base = ["# " + name, "", desc, "", "```ts", decl.getText(types), "```", ""];
+  const declaration = decl.getText(types);
+  const base = ["# " + name, "", desc, "", "```ts", declaration, "```", ""];
   if (ts.isInterfaceDeclaration(decl) && decl.members.length) {
-    base.push("## Fields", "", "| Name | Type | Notes |", "| --- | --- | --- |");
+    // The declaration contains the original field comments. Validate them
+    // without rendering a second, equivalent field table.
     for (const member of decl.members) {
       if (!ts.isPropertySignature(member) && !ts.isIndexSignatureDeclaration(member)) continue;
       const nameText = member.name?.getText(types) ?? "[key: string]";
-      const fieldDoc = description(member);
-      if (!fieldDoc) throw new Error("Missing field TSDoc: " + name + "." + nameText);
-      const fieldType = member.type?.getText(types) ?? "unknown";
-      base.push(
-        "| `" +
-          nameText +
-          (member.questionToken ? "?" : "") +
-          "` | `" +
-          fieldType.replaceAll("|", "\\\\|") +
-          "` | " +
-          fieldDoc.replaceAll("|", "\\\\|").replaceAll("\n", " ") +
-          " |"
-      );
+      const fieldDoc = comment(member);
+      if (!description(member) || !fieldDoc || !declaration.includes(fieldDoc.getText(types)))
+        throw new Error("Missing rendered field TSDoc: " + name + "." + nameText);
     }
-    base.push("");
   }
   const related = relatedTypes(decl);
   if (related.length) {
@@ -253,17 +244,14 @@ for (const m of methods) {
   row.push(
     "## Input and return types",
     "",
-    "- Request: " +
-      (m.requestType
-        ? "`" + m.requestType + "` — `sdk/types/" + m.requestType + ".md`"
-        : "no request argument"),
-    "- Return: `" + m.returnType + "`",
-    ""
+    "- Request: " + (m.requestType ? "`sdk/types/" + m.requestType + ".md`" : "no request argument")
   );
   const typeNames = [
     ...new Set([...m.returnType.matchAll(/\b[A-Z][a-zA-Z0-9]*\b/g)].map((x) => x[0]))
   ];
-  for (const key of typeNames) if (declarations.has(key)) row.push("- `sdk/types/" + key + ".md`");
+  for (const key of typeNames)
+    if (declarations.has(key)) row.push("- Return type: `sdk/types/" + key + ".md`");
+  row.push("");
   const relatedGuide = {
     ontology: m.access === "read" ? "reading" : "ontology",
     object: m.access === "read" ? "reading" : "objects",
@@ -272,7 +260,7 @@ for (const m of methods) {
   }[m.name.split(".")[0]];
   if (m.access === "write")
     row.push(
-      "**Before writing:** Use explicit authorization and an observed target/revision. Know the applicable transaction and recovery contract in `guides/errors.md`; reuse it when already read for this version. A later failure, timeout or cancellation does not prove earlier mutations rolled back.",
+      "**Before writing:** Verify authorization and the target/revision. Read `guides/errors.md` if its transaction and recovery contract is not already known for this connection/version. Earlier writes may persist after failure or cancellation.",
       ""
     );
   row.push(
@@ -287,13 +275,13 @@ for (const m of methods) {
   row.push(
     "## Related guides",
     "",
-    "For task context not already established, read `guides/" +
-      relatedGuide +
-      ".md` with `kgos_docs`; reuse current-version documents already read, without returning to an index.",
+    "Use the separate `kgos_docs` Tool with its `paths` array; reuse documents already read for this connection/version.",
+    "For task context, read `guides/" + relatedGuide + ".md` as needed.",
     m.name.includes("stream")
       ? "Before consuming a stream, know the completion and cancellation contract in `guides/errors.md`."
-      : "For a failure or uncertain result, consult `guides/errors.md`; non-streaming tasks need no streaming method pages.",
-    'To read a type page, call the separate MCP Tool `kgos_docs` with `{"paths":["sdk/types/<Type>.md"]}`; do not put this in JavaScript.',
+      : m.access === "read"
+        ? "For failures, see `guides/errors.md`."
+        : "",
     ""
   );
   add("sdk/" + m.name.replaceAll(".", "/") + ".md", row.join("\n"));

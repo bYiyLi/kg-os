@@ -9,12 +9,6 @@ export interface StateClearDataRequest {
 }
 ```
 
-## Fields
-
-| Name    | Type       | Notes                                                                  |
-| ------- | ---------- | ---------------------------------------------------------------------- |
-| `state` | `StateRef` | StateRef to the existing Commit whose mutable sidecar Data is cleared. |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

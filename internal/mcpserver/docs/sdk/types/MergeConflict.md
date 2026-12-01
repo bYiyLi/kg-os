@@ -29,22 +29,6 @@ export interface MergeConflict {
 }
 ```
 
-## Fields
-
-| Name           | Type                      | Notes                                                                             |
-| -------------- | ------------------------- | --------------------------------------------------------------------------------- |
-| `conflictId`   | `string`                  | Stable public identifier of one outstanding Merge conflict.                       |
-| `kind`         | `ObjectKind`              | Public KG OS Object kind; distinguishes schema aggregates and Knowledge elements. |
-| `path`         | `string`                  | RFC 6901 logical conflict slot (not a patch to submit as a mutation).             |
-| `baseRef?`     | `string`                  | Object ref from the common ancestor State, if present.                            |
-| `oursRef?`     | `string`                  | Conflicting Object ref from the target Branch side, if present.                   |
-| `theirsRef?`   | `string`                  | Conflicting Object ref from the source State side, if present.                    |
-| `relatedRefs?` | `string[]`                | Other public Objects affected by the same shared resource change.                 |
-| `base?`        | `JsonValue`               | Candidate value from the common-ancestor State, if present.                       |
-| `ours?`        | `JsonValue`               | Candidate value from the target Branch side.                                      |
-| `theirs?`      | `JsonValue`               | Candidate value from the source State side.                                       |
-| `resolution?`  | `MergeConflictResolution` | Resolution selected for this conflict, if any.                                    |
-
 ## Related types
 
 - `sdk/types/JsonValue.md`

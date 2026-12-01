@@ -11,13 +11,6 @@ export interface MergeStartRequest {
 }
 ```
 
-## Fields
-
-| Name     | Type       | Notes                                                                |
-| -------- | ---------- | -------------------------------------------------------------------- |
-| `branch` | `string`   | Existing target Branch name; a plain Branch name, not branch/<name>. |
-| `source` | `StateRef` | StateRef to merge into the target Branch.                            |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

@@ -12,10 +12,8 @@ graph.streamQuery(request: GraphQueryRequest): AsyncGenerator<GraphStreamEvent, 
 
 ## Input and return types
 
-- Request: `GraphQueryRequest` — `sdk/types/GraphQueryRequest.md`
-- Return: `AsyncGenerator<GraphStreamEvent, void, void>`
-
-- `sdk/types/GraphStreamEvent.md`
+- Request: `sdk/types/GraphQueryRequest.md`
+- Return type: `sdk/types/GraphStreamEvent.md`
 
 ## Example for kgos_query
 
@@ -32,6 +30,6 @@ return rows;
 
 ## Related guides
 
-For task context not already established, read `guides/graph.md` with `kgos_docs`; reuse current-version documents already read, without returning to an index.
+Use the separate `kgos_docs` Tool with its `paths` array; reuse documents already read for this connection/version.
+For task context, read `guides/graph.md` as needed.
 Before consuming a stream, know the completion and cancellation contract in `guides/errors.md`.
-To read a type page, call the separate MCP Tool `kgos_docs` with `{"paths":["sdk/types/<Type>.md"]}`; do not put this in JavaScript.

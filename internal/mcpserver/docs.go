@@ -28,7 +28,7 @@ type docPage struct {
 
 type docServerInfo struct {
 	Name    string `json:"name"`
-	Version string `json:"version"`
+	Version string `json:"version" jsonschema:"MCP build version, not Plugin version."`
 }
 
 type docOutput struct {
@@ -135,13 +135,13 @@ func (s *Server) registerDocs(server *mcp.Server) {
 	s.registerTool(server, &mcp.Tool{
 		Name:        "kgos_docs",
 		Title:       "Read KG OS documentation",
-		Description: "Read built-in KG OS SDK, Cypher 25 and task guides, plus this running MCP server's build version in serverInfo.version. Omit paths or pass [] for the task-oriented index; pass an array of 1–32 exact Markdown paths to read multiple full documents in order. Separate from JavaScript; call kgos_query or kgos_mutate to act.",
+		Description: "Read built-in SDK, Cypher 25 and task guides, plus the running MCP build version in serverInfo.version. Omit paths or pass [] for the task index; pass exact paths to batch-read complete Markdown documents. Separate from JavaScript.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{"paths": map[string]any{
 				"type": "array", "items": map[string]any{"type": "string"},
 				"maxItems":    maxDocsPaths,
-				"description": "Exact virtual Markdown paths. Omit or pass [] to read index.md; pass 1–32 distinct paths to read multiple documents.",
+				"description": "Omit or [] for index.md; otherwise 1–32 distinct exact virtual Markdown paths, returned in order.",
 			}},
 			"additionalProperties": false,
 		},

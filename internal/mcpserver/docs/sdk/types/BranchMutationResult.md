@@ -13,14 +13,6 @@ export interface BranchMutationResult {
 }
 ```
 
-## Fields
-
-| Name             | Type            | Notes                                                                               |
-| ---------------- | --------------- | ----------------------------------------------------------------------------------- |
-| `name`           | `string`        | Name of this Branch, Tag, or public resource.                                       |
-| `state?`         | `ResolvedState` | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-| `previousState?` | `ResolvedState` | Prior resolved Commit reference, if an existing ref moved.                          |
-
 ## Related types
 
 - `sdk/types/ResolvedState.md`

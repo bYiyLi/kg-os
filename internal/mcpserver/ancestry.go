@@ -14,9 +14,9 @@ type AncestryInput struct {
 	Cursor string `json:"cursor,omitempty" jsonschema:"Opaque continuation cursor returned by the previous page; omit for the first page."`
 }
 type AncestryOutput struct {
-	Root     string `json:"root"`
-	Count    int    `json:"count"`
-	Cursor   string `json:"cursor,omitempty"`
+	Root     string `json:"root" jsonschema:"Resolved immutable root Commit reference."`
+	Count    int    `json:"count" jsonschema:"Commits on this page."`
+	Cursor   string `json:"cursor,omitempty" jsonschema:"Absent on the last page."`
 	Markdown string `json:"markdown"`
 }
 

@@ -13,14 +13,6 @@ export interface CreatedObject {
 }
 ```
 
-## Fields
-
-| Name    | Type         | Notes                                                                                       |
-| ------- | ------------ | ------------------------------------------------------------------------------------------- |
-| `alias` | `string`     | Request-local alias assigned to a newly created Object.                                     |
-| `kind`  | `ObjectKind` | Public KG OS Object kind; distinguishes schema aggregates and Knowledge elements.           |
-| `ref`   | `string`     | Canonical public Object identity. Do not treat a mutable title or business key as identity. |
-
 ## Related types
 
 - `sdk/types/ObjectKind.md`

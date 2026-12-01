@@ -11,13 +11,6 @@ export interface GraphRowEvent {
 }
 ```
 
-## Fields
-
-| Name   | Type          | Notes                                                            |
-| ------ | ------------- | ---------------------------------------------------------------- |
-| `type` | `"row"`       | Variant tag; Graph streaming events are columns, row or summary. |
-| `row`  | `JsonValue[]` | One row of JSON-compatible Cypher values in column order.        |
-
 ## Related types
 
 - `sdk/types/JsonValue.md`

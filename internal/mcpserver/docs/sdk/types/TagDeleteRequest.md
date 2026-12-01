@@ -8,9 +8,3 @@ export interface TagDeleteRequest {
   name: string;
 }
 ```
-
-## Fields
-
-| Name   | Type     | Notes                                         |
-| ------ | -------- | --------------------------------------------- |
-| `name` | `string` | Name of this Branch, Tag, or public resource. |

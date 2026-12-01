@@ -129,7 +129,23 @@ func (s *Server) finishTool(ctx context.Context, name string, started time.Time,
 	mutable := name == "kgos_mutate"
 	result, code := buildToolResult(value, err, mutable, dispatched)
 	if observer := observability.FromContext(ctx); observer != nil {
-		observer.Tool(ctx, name, code, time.Since(started))
+		observer.Tool(ctx, name, code, time.Since(started), toolCancellationCause(ctx, err))
 	}
 	return result
+}
+
+func toolCancellationCause(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	if peer, ok := ctx.Value(requestPeerKey{}).(context.Context); ok && peer.Err() != nil {
+		return "request_context_cancelled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "execution_deadline_exceeded"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "execution_cancelled"
+	}
+	return ""
 }

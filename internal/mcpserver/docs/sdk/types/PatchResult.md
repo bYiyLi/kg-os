@@ -13,14 +13,6 @@ export interface PatchResult {
 }
 ```
 
-## Fields
-
-| Name          | Type              | Notes                                                                                 |
-| ------------- | ----------------- | ------------------------------------------------------------------------------------- |
-| `state`       | `ResolvedState`   | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>.   |
-| `created`     | `CreatedObject[]` | New Objects with their request aliases and resolved refs.                             |
-| `transitions` | `RefTransition[]` | Public identity transitions reported by the patch; does not create a permanent alias. |
-
 ## Related types
 
 - `sdk/types/CreatedObject.md`

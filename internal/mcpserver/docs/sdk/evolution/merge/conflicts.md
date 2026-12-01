@@ -12,10 +12,8 @@ evolution.merge.conflicts(request: MergeConflictsRequest): Promise<MergeConflict
 
 ## Input and return types
 
-- Request: `MergeConflictsRequest` — `sdk/types/MergeConflictsRequest.md`
-- Return: `Promise<MergeConflictsResult>`
-
-- `sdk/types/MergeConflictsResult.md`
+- Request: `sdk/types/MergeConflictsRequest.md`
+- Return type: `sdk/types/MergeConflictsResult.md`
 
 ## Example for kgos_query
 
@@ -25,6 +23,6 @@ return await evolution.merge.conflicts({ session: "<session-id>", limit: 20 });
 
 ## Related guides
 
-For task context not already established, read `guides/evolution.md` with `kgos_docs`; reuse current-version documents already read, without returning to an index.
-For a failure or uncertain result, consult `guides/errors.md`; non-streaming tasks need no streaming method pages.
-To read a type page, call the separate MCP Tool `kgos_docs` with `{"paths":["sdk/types/<Type>.md"]}`; do not put this in JavaScript.
+Use the separate `kgos_docs` Tool with its `paths` array; reuse documents already read for this connection/version.
+For task context, read `guides/evolution.md` as needed.
+For failures, see `guides/errors.md`.

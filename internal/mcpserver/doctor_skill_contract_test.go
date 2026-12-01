@@ -58,7 +58,7 @@ func TestDoctorSkillResourceContract(t *testing.T) {
 		"D4 · Knowledge", "graph.query", "有限结果",
 		"D5 · 持续维护与 VLog", "未启用的可选能力不视为故障",
 		"D6 · 本体来源与适配检查", "采用证据", "自定义本体是有效选择",
-		"成员资格", "依赖/持续条件", "实际执行责任", "目标 State", "不影响 D0–D5",
+		"references/ontology-fit.md", "不影响 D0–D5",
 		"PASS", "FAIL", "N/A", "证据不足", "检查受阻",
 		"不修改知识库", "不执行修复、升级、部署或自动保存日志",
 	} {
@@ -66,24 +66,40 @@ func TestDoctorSkillResourceContract(t *testing.T) {
 			t.Fatalf("missing executable Doctor check: %s", required)
 		}
 	}
+	// The D6 detail is needed only on the selected diagnosis path.
+	const fitRef = "references/ontology-fit.md"
+	fit := doctorSkillText(t, fitRef)
+	for _, required := range []string{
+		"仅在全面自检或定向 D6 时读取", "采用证据", "成员资格", "依赖/持续条件",
+		"实际执行责任", "目标 State", "不影响 D0–D5",
+	} {
+		if !strings.Contains(fit, required) {
+			t.Fatalf("missing D6 check: %s", required)
+		}
+	}
+	if strings.Contains(body, "成员资格") || strings.Contains(body, "实际执行责任") {
+		t.Fatal("D6 detail must not be loaded with every Doctor invocation")
+	}
 	links := regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
 	seen := map[string]bool{filepath.Join(root, "SKILL.md"): true}
-	for _, match := range links.FindAllStringSubmatch(body, -1) {
-		target := strings.SplitN(match[1], "#", 2)[0]
-		path := filepath.Clean(filepath.Join(root, target))
-		if target == "../design-ontology/SKILL.md" || target == "../kgos-review-ontology/SKILL.md" {
+	for _, doc := range []struct{ name, body string }{{"SKILL.md", body}, {fitRef, fit}} {
+		for _, match := range links.FindAllStringSubmatch(doc.body, -1) {
+			target := strings.SplitN(match[1], "#", 2)[0]
+			path := filepath.Clean(filepath.Join(root, filepath.Dir(doc.name), target))
+			if path == filepath.Join(filepath.Dir(root), "design-ontology", "SKILL.md") || path == filepath.Join(filepath.Dir(root), "kgos-review-ontology", "SKILL.md") {
+				if _, err := os.ReadFile(path); err != nil {
+					t.Fatal(err)
+				}
+				continue // Explicit same-Plugin dependency, not a Doctor-owned resource.
+			}
+			if !strings.HasPrefix(path, root+string(os.PathSeparator)) {
+				t.Fatalf("required resource escapes Doctor: %s", match[1])
+			}
 			if _, err := os.ReadFile(path); err != nil {
 				t.Fatal(err)
 			}
-			continue // Explicit same-Plugin dependency; not a Doctor-owned resource.
+			seen[path] = true
 		}
-		if !strings.HasPrefix(path, root+string(os.PathSeparator)) {
-			t.Fatalf("required resource escapes Doctor: %s", match[1])
-		}
-		if _, err := os.ReadFile(path); err != nil {
-			t.Fatal(err)
-		}
-		seen[path] = true
 	}
 	files := 0
 	err = filepath.WalkDir(root, func(path string, item fs.DirEntry, err error) error {
@@ -98,8 +114,8 @@ func TestDoctorSkillResourceContract(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || files != 2 || len(seen) != 2 {
-		t.Fatalf("Doctor package resources: files=%d reachable=%d error=%v; want Skill and guidance", files, len(seen), err)
+	if err != nil || files != 3 || len(seen) != 3 {
+		t.Fatalf("Doctor package resources: files=%d reachable=%d error=%v; want Skill, guidance and conditional D6 reference", files, len(seen), err)
 	}
 }
 
@@ -114,7 +130,7 @@ func TestDoctorGuidanceApprovedBaseline(t *testing.T) {
 		t.Fatal("guidance markers are reversed")
 	}
 	block := body[start:finish+len(end)] + "\n"
-	const approved = "3ff28a854db94d2ec7f95ac366ade89958fc35ac894d1a07f6667c4e8b284c31"
+	const approved = "66fa90620005c76f72a4cb9a28aca360af557778c78e376ce1ad049d9313f149"
 	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(block))); got != approved {
 		t.Fatalf("approved guidance text changed: sha256=%s", got)
 	}

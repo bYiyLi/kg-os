@@ -9,12 +9,6 @@ export interface EvolutionGetRequest {
 }
 ```
 
-## Fields
-
-| Name    | Type       | Notes                                                                               |
-| ------- | ---------- | ----------------------------------------------------------------------------------- |
-| `state` | `StateRef` | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

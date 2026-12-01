@@ -11,13 +11,6 @@ export interface ConsistencyStatus {
 }
 ```
 
-## Fields
-
-| Name     | Type                 | Notes                                                                                |
-| -------- | -------------------- | ------------------------------------------------------------------------------------ |
-| `status` | `string`             | Validity status for KG OS interpretation of the resolved graph State.                |
-| `issues` | `ConsistencyIssue[]` | Consistency problems that prevent interpreting this State as a valid KG OS snapshot. |
-
 ## Related types
 
 - `sdk/types/ConsistencyIssue.md`

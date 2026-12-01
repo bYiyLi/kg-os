@@ -13,14 +13,6 @@ export interface ObjectTextReadItem {
 }
 ```
 
-## Fields
-
-| Name   | Type         | Notes                                                                                       |
-| ------ | ------------ | ------------------------------------------------------------------------------------------- |
-| `kind` | `ObjectKind` | Public KG OS Object kind; distinguishes schema aggregates and Knowledge elements.           |
-| `ref`  | `string`     | Canonical public Object identity. Do not treat a mutable title or business key as identity. |
-| `body` | `string`     | Canonical YAML text for editing; construct a Git Extended Diff from this body.              |
-
 ## Related types
 
 - `sdk/types/ObjectKind.md`

@@ -11,13 +11,6 @@ export interface StateSetDataResult {
 }
 ```
 
-## Fields
-
-| Name    | Type            | Notes                                                                               |
-| ------- | --------------- | ----------------------------------------------------------------------------------- |
-| `state` | `ResolvedState` | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-| `data`  | `JsonValue`     | JSON-compatible mutable State Data; not part of the versioned graph snapshot.       |
-
 ## Related types
 
 - `sdk/types/JsonValue.md`

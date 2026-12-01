@@ -508,6 +508,10 @@ try {
     await mcpClient.callTool({ name: "kgos_ontology_overview", arguments: { limit: 100 } })
   );
   assert.match(preview.preview, /main/);
+  const repeatedPreview = toolValue(
+    await mcpClient.callTool({ name: "kgos_ontology_overview", arguments: { limit: 100 } })
+  );
+  assert.deepEqual(repeatedPreview, preview, "Unchanged Branch Heads did not reuse Preview");
   await verifyMcpSdkMatrix(mcpClient);
   const created = toolValue(
     await mcpClient.callTool({
@@ -518,6 +522,18 @@ try {
     })
   );
   assert.equal(created.name, "unified-persist");
+  const changedPreview = toolValue(
+    await mcpClient.callTool({ name: "kgos_ontology_overview", arguments: { limit: 100 } })
+  );
+  assert.notEqual(changedPreview.viewRevision, preview.viewRevision);
+  assert.match(changedPreview.preview, /unified-persist/);
+  const frozenPreview = toolValue(
+    await mcpClient.callTool({
+      name: "kgos_ontology_overview",
+      arguments: { limit: 100, viewRevision: preview.viewRevision }
+    })
+  );
+  assert.deepEqual(frozenPreview, preview, "Branch creation changed a frozen view");
   // Structured diagnostics now live only in the private SQLite store.
   // Verify the authenticated timeline instead of relying on docker logs,
   // which deliberately contain no normal business or MCP event stream.
@@ -562,6 +578,19 @@ try {
   await stop();
   const restartedEndpoint = await start();
   await connect(restartedEndpoint);
+  const expiredPreview = readMcpToolEnvelope(
+    await mcpClient.callTool({
+      name: "kgos_ontology_overview",
+      arguments: { viewRevision: changedPreview.viewRevision }
+    })
+  );
+  assert.equal(expiredPreview.code, "VIEW_EXPIRED", "Restart retained a process-local view");
+  const restoredPreview = toolValue(
+    await mcpClient.callTool({ name: "kgos_ontology_overview", arguments: { limit: 100 } })
+  );
+  assert.notEqual(restoredPreview.viewRevision, changedPreview.viewRevision);
+  assert.equal(restoredPreview.preview, changedPreview.preview);
+  assert.equal(restoredPreview.totalLines, changedPreview.totalLines);
   await verifyOAuthRestart({
     base: restartedEndpoint,
     rootToken: token,

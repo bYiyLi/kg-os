@@ -11,13 +11,6 @@ export interface EvolutionOverviewResult {
 }
 ```
 
-## Fields
-
-| Name            | Type            | Notes                                                                               |
-| --------------- | --------------- | ----------------------------------------------------------------------------------- |
-| `defaultBranch` | `string`        | Current default Branch name (not a StateRef).                                       |
-| `state`         | `ResolvedState` | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-
 ## Related types
 
 - `sdk/types/ResolvedState.md`

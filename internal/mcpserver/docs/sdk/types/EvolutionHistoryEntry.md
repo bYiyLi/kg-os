@@ -13,14 +13,6 @@ export interface EvolutionHistoryEntry {
 }
 ```
 
-## Fields
-
-| Name      | Type                | Notes                                                                               |
-| --------- | ------------------- | ----------------------------------------------------------------------------------- |
-| `state`   | `ResolvedState`     | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-| `parents` | `ResolvedState[]`   | Immutable parent Commit references in ancestry order.                               |
-| `change`  | `EvolutionChange \\ | null`                                                                               | One public change at this Commit; null preserves an explicit no-delta Commit in all-scope history. |
-
 ## Related types
 
 - `sdk/types/EvolutionChange.md`

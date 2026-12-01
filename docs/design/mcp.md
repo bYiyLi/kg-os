@@ -269,6 +269,16 @@ DCR 作为 **MCP 2026-07-28 的兼容能力**，只提供 RFC 7591 公共客户�
 - `kgos_ontology_overview` 与 `kgos_commit_ancestry` 的 Markdown/窗口/游标/State pin 合同完全复用下文；名称更改不把前者扩展为 Knowledge 全库预览，也不把后者扩展为任意历史查询。`kgos_workspace` 的 UI Resource URI、MCP Apps `global/thread` 入口与 app-only 可见性原样保留。
 - 五个 AI-facing Tool 的英文名称、Title、Description 与输入 Schema 均从任务角度说明使用时机。`kgos_docs` 的描述直接写明“省略 `paths` 查看目录；数组一次读多篇”；其他工具用一句话引导先查 `kgos_docs`，不重复 31 个 SDK 签名。统一 Server Instructions 只保留安全、真实 State 与未知写入结果的跨工具原则，不假设所有客户端都自动刷新缓存。
 
+<a id="ai-facing-context-contract"></a>
+
+### AI-facing 上下文职责与渐进加载
+
+MCP Server Instructions 只表达跨工具公共结果、授权范围、State 一致性及未知写入结果等调用前边界。Tool Description 负责能力选择和必要的操作前提；Input / Output Schema 负责结构及影响后续决策的字段语义，不展开与当前调用无关的业务类型。单个 Tool 和已认证的无 Skill 客户端仍能通过精确文档入口独立使用，不能为去重删除其必需的安全与调用前提。
+
+SDK 文档按任务索引 → 方法 → 所需类型与 Guide 渐进读取。方法页保留用途、权限、完整签名、方法级约束、示例及精确类型/指南路由；类型页保留完整 TypeScript 声明、字段 TSDoc 和关联类型路径，不重复生成同义字段表；Guide 负责跨方法流程与恢复。已读且适用当前连接/版本的资料可复用。技术事实仍从 SDK 源码和当前文档真源生成、校验，不减少接口或约束。
+
+Global Guidance 负责每轮六项强制行为及专业 Skill 选择；各 Skill 的入口保留选择后必需的核心决策、权限、完成边界及准确资源路由，只在相关场景加载专业细节。独立读取路径需要的共同规则可以保留，避免同一阅读路径的无效重复。不修改现有 Overview 或 MCP 双表示结果合同，不限制调用方在既有资源与权限边界内自由编写 JavaScript 和选择返回数据。优化效果以完整语义、真实契约与渐进加载行为为先，体积和 Token 测量不代替模型行为验收。
+
 <a id="mcp-tool-help"></a>
 
 ### MCP 统一自描述文档（D102 / Phase 23 目标）
@@ -480,7 +490,7 @@ type PreviewOutput = {
 };
 ```
 
-- 不传 `viewRevision`：枚举当前**全部 Branch**，按名称 UTF-8 bytes 升序生成一份**完整、不可变**的虚拟 Markdown 文档，存于 `kgosd` 的有界**进程内缓存**，再取 `offset..offset+limit` 窗口。没有分支筛选参数，所有分支的索引和绝对行号始终使用同一份完整文档。
+- 不传 `viewRevision`：枚举当前**全部 Branch**，固定默认 Branch 与按名称 UTF-8 bytes 升序排列的 Branch/Head 集合。同一认证调用者的相同集合可以复用已有完整冻结文档及其 revision，否则生成一份**完整、不可变**的虚拟 Markdown 文档，存于 `kgosd` 的有界**进程内缓存**，再取 `offset..offset+limit` 窗口。没有分支筛选参数，所有分支的索引和绝对行号始终使用同一份完整文档。
 - 传 `viewRevision`：从缓存中读取**原始同一份文档**，**绝不重新解析最新 Head 后拼接旧行号**。同一 revision 对应的内容、行号和 `totalLines` 均不变。缓存按被认证的调用者与绑定的 Instance 隔离，不能仅凭猜到或复用其他连接的 revision 读取对方视图。
 - `offset` 是从文档**第 0 行**开始计数的绝对行偏移。各索引中的 `Offset` / `Lines` 使用同一坐标系；窗口 `[offset, min(offset+limit, totalLines))`。允许 `offset == totalLines` 返回 `lineCount=0`；负数、非整数或超出范围报错。尾页可不足 100 行。`lineCount` 是实际行数，不包含任何重复的分页提示行。
 - 统一使用 UTF-8、LF 换行与恰好一个末尾换行：**`totalLines` 等于整个文档内 LF 的数量**，最后的终止 LF 不形成额外空行；连续分页按原始行拼接即可还原**同一份完整文件**。Markdown 表格或 Mermaid fenced block 可以跨窗口，不额外插入/删除边界行。
@@ -489,7 +499,7 @@ type PreviewOutput = {
 ### 版本绑定与内容来源
 
 - 使用 `evolution.overview()` 取得默认 Branch 名，`evolution.branch.list()` 枚举**全部**真实 Branch → Head Commit；每个 Branch **固定**为枚举时观察到的 `commit/<id>`，然后对该精确 Commit 读取 metadata 与完整 Ontology。列表/默认分支查询不承诺跨多个 HTTP 请求的原子时间快照；一旦生成文档，列出的 Head 与 Ontology 不会因为 Branch 后续移动而混用。
-- 从每个 pinned Commit 的 `ontology.read({at: commit/...})` 全局 Overview 开始，按 cursor 展开**全部 Domain** 及其成员，使用 visited set 处理 Domain 多父级/循环，并继续覆盖所有 Definition。对已发现 Definition 以 `object.read({at: commit/..., refs})` 分批（遵守当前 1..100 规则）取得**完整公共 Object Value**。不混合当前分支与历史分支的 Schema / Semantics；不直接访问 Lithograph internal graph / Schema。
+- 每个 pinned Commit 由 Kernel 一次性解码为**完整 Ontology 投影**，再在内存中枚举全部 Domain、直接成员及 Definition、渲染完整公共 Object Value。多个 Branch 指向同一 Commit 时复用同一投影。公共 Ontology/Object Read 的渐进读取、batch 规则不变；MCP 不直接访问 Lithograph internal graph / Schema，也不混合不同 State 的 Schema / Semantics。内部构建、版本指纹和资源预算见 [Implementation](implementation.md#ontology-overview-单次快照物化与缓存)。
 - 文档完整包含**所有公共 Ontology Domain、Node / Relationship Definition、直接成员关系、Property、Constraint、Index、完整原始说明与必要的准确 Ref**。`Domain includes` 必须完整显示；Property-local / Definition-level 的约束和索引、共享 Index targets、Relationship `from/to`（包括 `null`）不能因渲染形式而丢失。共享资源的展示不得误导成多个独立索引，额外 Label 不等于另一 Node Definition。
 - 虚拟文件**仅预览 Ontology 结构与 Commit 元数据**，不枚举 Knowledge Node / Relationship 实例，也不扫描全部 Commit DAG、Tag、State Data。若某个 Commit 当前无法按 KG OS Ontology 合同解释，整次生成明确失败或诊断，不跳过该分支并返回伪完整文件。
 

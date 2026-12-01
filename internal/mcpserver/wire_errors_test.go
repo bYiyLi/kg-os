@@ -76,18 +76,22 @@ func TestMarkdownRenderingRejectsOversizedAndPreservesCode(t *testing.T) {
 	}
 }
 
-func TestPreviewRendererPropagatesMalformedRelationshipErrors(t *testing.T) {
-	invalid := branchSnapshot{
-		name: "bad-ontology", head: "commit/pinned",
+func TestPreviewRendererKeepsUnresolvedRelationshipEndpointsExplicit(t *testing.T) {
+	missing, target := "node:Missing", "node:Target"
+	snapshot := branchSnapshot{
+		name: "unresolved-ontology", head: "commit/pinned",
 		commit: kernel.EvolutionGetResult{State: "commit/pinned"},
 		definitions: []previewDefinition{{
-			summary: kernel.Summary{Kind: kernel.KindRelationshipDefinition, Ref: "relationship:invalid", Name: "invalid"},
-			value:   []byte("invalid-json"),
+			summary: kernel.Summary{Kind: kernel.KindRelationshipDefinition, Ref: "relationship:UNRESOLVED", Name: "UNRESOLVED", From: &missing, To: &target},
 		}},
 	}
 	doc := newViewDoc()
 	id := doc.reserve()
-	if err := renderBranch(doc, invalid, id); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
-		t.Fatalf("inconsistent pinned Ontology Relationship silently rendered: %v", err)
+	if err := renderBranch(doc, snapshot, id); err != nil {
+		t.Fatalf("validated Relationship Summary failed to render: %v", err)
+	}
+	lines, err := doc.finish()
+	if err != nil || !strings.Contains(strings.Join(lines, "\n"), "端点无类型约束") {
+		t.Fatalf("unresolved endpoints were not explicitly represented: %v", err)
 	}
 }

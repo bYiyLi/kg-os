@@ -11,13 +11,6 @@ export interface BranchCreateRequest {
 }
 ```
 
-## Fields
-
-| Name   | Type       | Notes                                                                 |
-| ------ | ---------- | --------------------------------------------------------------------- |
-| `name` | `string`   | Name of this Branch, Tag, or public resource.                         |
-| `from` | `StateRef` | Source StateRef for creating the Branch; write branch/main, not main. |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

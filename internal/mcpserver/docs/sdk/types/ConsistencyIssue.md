@@ -10,10 +10,3 @@ export interface ConsistencyIssue {
   message: string;
 }
 ```
-
-## Fields
-
-| Name      | Type     | Notes                                                    |
-| --------- | -------- | -------------------------------------------------------- |
-| `code`    | `string` | Stable public code distinguishing failure classes.       |
-| `message` | `string` | Explanation of the specific inconsistency in this State. |

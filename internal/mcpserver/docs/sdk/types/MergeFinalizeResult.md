@@ -15,15 +15,6 @@ export interface MergeFinalizeResult {
 }
 ```
 
-## Fields
-
-| Name          | Type                  | Notes                                                                               |
-| ------------- | --------------------- | ----------------------------------------------------------------------------------- |
-| `status`      | `MergeFinalizeStatus` | Finalization outcome: up_to_date, fast_forward, or merged.                          |
-| `targetState` | `ResolvedState`       | Target Branch's pinned resolved Commit for this Merge Session.                      |
-| `sourceState` | `ResolvedState`       | Resolved source Commit for this Merge Session.                                      |
-| `state`       | `ResolvedState`       | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-
 ## Related types
 
 - `sdk/types/MergeFinalizeStatus.md`

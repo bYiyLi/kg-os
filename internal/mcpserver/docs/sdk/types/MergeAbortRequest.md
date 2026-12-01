@@ -10,10 +10,3 @@ export interface MergeAbortRequest {
   expectedRevision: number;
 }
 ```
-
-## Fields
-
-| Name               | Type     | Notes                                                                      |
-| ------------------ | -------- | -------------------------------------------------------------------------- |
-| `session`          | `string` | Identifier of a Merge Session; retrieve it before resolving or finalizing. |
-| `expectedRevision` | `number` | Revision observed from merge.get/conflicts. Stale revisions are rejected.  |

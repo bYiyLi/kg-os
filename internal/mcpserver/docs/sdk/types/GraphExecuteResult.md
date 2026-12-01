@@ -9,12 +9,6 @@ export interface GraphExecuteResult extends GraphQueryResult {
 }
 ```
 
-## Fields
-
-| Name       | Type        | Notes                                                                       |
-| ---------- | ----------- | --------------------------------------------------------------------------- |
-| `counters` | `JsonValue` | Counters returned by the Lithograph execution; not proof of one new Commit. |
-
 ## Related types
 
 - `sdk/types/GraphQueryResult.md`

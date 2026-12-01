@@ -11,7 +11,7 @@ import (
 	"github.com/bYiyLi/kg-os/internal/kernel"
 )
 
-func TestPhase16FullOntologyMultiplePagesNeverTruncates(t *testing.T) {
+func TestPhase39FullOntologyMaterializesAllDefinitionsWithoutPaginationQueries(t *testing.T) {
 	rt := phase16Runtime(t)
 	ctx := context.Background()
 	overview, err := rt.Kernel.EvolutionOverview(ctx)
@@ -31,26 +31,25 @@ func TestPhase16FullOntologyMultiplePagesNeverTruncates(t *testing.T) {
 		t.Fatal(err)
 	}
 	builder := previewBuilder{kernel: rt.Kernel, maxItems: 200}
-	all, err := builder.paginate(ctx, written.State, "")
-	if err != nil || len(all) != 102 {
-		t.Fatalf("full Ontology pagination lost items: %d %v", len(all), err)
+	snapshot, err := builder.snapshot(ctx, written.State)
+	if err != nil || len(snapshot.definitions) != 102 {
+		t.Fatalf("full Snapshot projection lost Definitions: %d %v", len(snapshot.definitions), err)
 	}
-	seen := make(map[string]bool, len(all))
-	for _, item := range all {
-		if seen[item.Ref] {
-			t.Fatalf("duplicate Definition page element: %s", item.Ref)
+	seen := make(map[string]bool, len(snapshot.definitions))
+	for _, item := range snapshot.definitions {
+		if seen[item.summary.Ref] {
+			t.Fatalf("duplicate Definition projection: %s", item.summary.Ref)
 		}
-		seen[item.Ref] = true
+		seen[item.summary.Ref] = true
 	}
 	if len(seen) != 102 {
 		t.Fatal("duplicate or missing Definition identities")
 	}
 	bounded := previewBuilder{kernel: rt.Kernel, maxItems: 100}
-	if _, err := bounded.paginate(ctx, written.State, ""); err == nil ||
-		!strings.Contains(err.Error(), "RESOURCE_ERROR") {
-		t.Fatalf("page two escaped item budget, returning incomplete authoritative model: %v", err)
+	if _, err := bounded.snapshot(ctx, written.State); err == nil || !strings.Contains(err.Error(), "RESOURCE_ERROR") {
+		t.Fatalf("complete Snapshot escaped item budget: %v", err)
 	}
-	server, err := New(rt.Kernel, Options{Token: "phase16-pagination", PreviewMaxItems: 200})
+	server, err := New(rt.Kernel, Options{Token: "phase39-pagination", PreviewMaxItems: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +61,9 @@ func TestPhase16FullOntologyMultiplePagesNeverTruncates(t *testing.T) {
 		t.Fatal("first Ontology Definition absent from complete view")
 	}
 	end := preview.TotalLines
-	tail, err := server.preview(ctx, "administrator", PreviewInput{
-		ViewRevision: preview.ViewRevision, Offset: end,
-	})
+	tail, err := server.preview(ctx, "administrator", PreviewInput{ViewRevision: preview.ViewRevision, Offset: end})
 	if err != nil || tail.TotalLines != end || tail.LineCount != 0 {
 		t.Fatalf("offset==totalLines lost pinned view semantics: %#v %v", tail, err)
 	}
-	t.Logf("real pinned multi-page Ontology: %d Definitions, %d Markdown lines", len(all), end)
+	t.Logf("real single-Snapshot Ontology: %d Definitions, %d Markdown lines", len(seen), end)
 }

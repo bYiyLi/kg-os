@@ -16,11 +16,10 @@ Rows or columns alone do not confirm success; inspect the terminal summary or er
 
 ## Input and return types
 
-- Request: `GraphExecuteRequest` — `sdk/types/GraphExecuteRequest.md`
-- Return: `AsyncGenerator<GraphStreamEvent, void, void>`
+- Request: `sdk/types/GraphExecuteRequest.md`
+- Return type: `sdk/types/GraphStreamEvent.md`
 
-- `sdk/types/GraphStreamEvent.md`
-  **Before writing:** Use explicit authorization and an observed target/revision. Know the applicable transaction and recovery contract in `guides/errors.md`; reuse it when already read for this version. A later failure, timeout or cancellation does not prove earlier mutations rolled back.
+**Before writing:** Verify authorization and the target/revision. Read `guides/errors.md` if its transaction and recovery contract is not already known for this connection/version. Earlier writes may persist after failure or cancellation.
 
 ## Example for kgos_mutate
 
@@ -36,6 +35,6 @@ return events;
 
 ## Related guides
 
-For task context not already established, read `guides/graph.md` with `kgos_docs`; reuse current-version documents already read, without returning to an index.
+Use the separate `kgos_docs` Tool with its `paths` array; reuse documents already read for this connection/version.
+For task context, read `guides/graph.md` as needed.
 Before consuming a stream, know the completion and cancellation contract in `guides/errors.md`.
-To read a type page, call the separate MCP Tool `kgos_docs` with `{"paths":["sdk/types/<Type>.md"]}`; do not put this in JavaScript.

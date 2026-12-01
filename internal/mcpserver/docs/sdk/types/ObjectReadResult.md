@@ -11,13 +11,6 @@ export interface ObjectReadResult {
 }
 ```
 
-## Fields
-
-| Name      | Type               | Notes                                                                               |
-| --------- | ------------------ | ----------------------------------------------------------------------------------- |
-| `state`   | `ResolvedState`    | Resolved immutable Commit reference. Returned values use commit/<64-lowercase-hex>. |
-| `results` | `ObjectReadItem[]` | Requested public Object values in the same pinned Snapshot.                         |
-
 ## Related types
 
 - `sdk/types/ObjectReadItem.md`

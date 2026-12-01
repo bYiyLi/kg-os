@@ -12,11 +12,3 @@ export interface GraphViewSelector {
   excludeAnyLabels?: string[];
 }
 ```
-
-## Fields
-
-| Name                | Type       | Notes                                                 |
-| ------------------- | ---------- | ----------------------------------------------------- |
-| `requireAllLabels?` | `string[]` | Node must have every required Label (AND).            |
-| `requireAnyLabels?` | `string[]` | Node must have at least one Label from this set (OR). |
-| `excludeAnyLabels?` | `string[]` | Node must have none of these Labels (NOT).            |

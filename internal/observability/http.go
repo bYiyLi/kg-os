@@ -3,9 +3,12 @@ package observability
 import (
 	"bufio"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -13,7 +16,8 @@ import (
 )
 
 // HTTPMiddleware issues trusted request identifiers before authentication.
-// It observes status codes only, never bodies, and preserves streaming.
+// It observes transport metadata and write errors only, never bodies, and
+// preserves streaming and the underlying ResponseWriter error behavior.
 func HTTPMiddleware(o *Observer, next http.Handler, mcpPath ...string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, id, err := WithRequest(r.Context(), o)
@@ -23,7 +27,11 @@ func HTTPMiddleware(o *Observer, next http.Handler, mcpPath ...string) http.Hand
 		}
 		route := routeClass(r.URL.Path, mcpPath)
 		operation := routeOperation(r.URL.Path, route)
-		if route == "api" || route == "web_auth" {
+		if route == "mcp" {
+			// The route is known before authentication. Preserve this source on
+			// incomplete requests too, including requests rejected by OAuth.
+			ctx = WithSurface(ctx, "mcp")
+		} else if route == "api" || route == "web_auth" {
 			ctx = WithSurface(ctx, "api")
 		}
 		// Observability's own polling, static UI assets and health probes
@@ -48,11 +56,17 @@ func HTTPMiddleware(o *Observer, next http.Handler, mcpPath ...string) http.Hand
 		}
 		o.HTTPStart()
 		tracked := &statusWriter{ResponseWriter: w}
+		if observe {
+			tracked.ctx = ctx
+		}
 		defer func() {
 			status := tracked.status
-			if recovered := recover(); recovered != nil {
+			recovered := recover()
+			if recovered != nil {
 				status = http.StatusInternalServerError
-				defer panic(recovered)
+				if observe {
+					o.Log(ctx, slog.LevelError, "http", "http.handler.panic", slog.String("cause_class", "panic"))
+				}
 			}
 			if status == 0 {
 				status = http.StatusOK
@@ -68,7 +82,15 @@ func HTTPMiddleware(o *Observer, next http.Handler, mcpPath ...string) http.Hand
 			// persisted access events. They remain in transport metrics where
 			// applicable, but cannot generate recursive diagnostic traffic.
 			if !observe {
+				if recovered != nil {
+					panic(recovered)
+				}
 				return
+			}
+			requestContextCancelled := r.Context().Err() != nil
+			if requestContextCancelled {
+				o.Log(ctx, slog.LevelWarn, "http", "http.request.context_cancelled",
+					slog.String("cause_class", "request_context_cancelled"))
 			}
 			level := slog.LevelInfo
 			if status >= 500 {
@@ -80,48 +102,69 @@ func HTTPMiddleware(o *Observer, next http.Handler, mcpPath ...string) http.Hand
 			if status < 200 || status >= 400 {
 				outcome = "error"
 			}
-			streamOutcome, streamCode := StreamResult(ctx)
+			logicalOutcome, logicalCode := RequestResult(ctx)
 			// A normal JSON API can fail before a Kernel operation begins.
 			// Use the public error code captured by the response writer rather
 			// than trying to infer an error class from HTTP status alone.
-			if outcome == "error" && streamCode == "" {
-				streamCode = tracked.errorCode
+			if outcome == "error" && logicalCode == "" {
+				logicalCode = tracked.errorCode
 			}
-			if streamOutcome == "error" {
+			if logicalOutcome == "error" {
 				outcome = "error"
 				if level < slog.LevelWarn {
 					level = slog.LevelWarn
 				}
-			} else if streamOutcome == "succeeded" && outcome == "succeeded" {
-				outcome = "succeeded"
+			}
+			if tracked.writeErrorClass != "" || requestContextCancelled {
+				outcome = "error"
+				if level < slog.LevelWarn {
+					level = slog.LevelWarn
+				}
 			}
 			attrs := []slog.Attr{
 				slog.String("route", route), slog.String("surface", Surface(ctx)),
 				slog.String("operation", operation),
 				slog.String("method", safeMethod(r.Method)), slog.String("outcome", outcome),
 				slog.Int("status", status), slog.Int64("duration_ms", elapsed.Milliseconds()),
+				slog.String("response_write_outcome", map[bool]string{true: "failed", false: "no_error_observed"}[tracked.writeErrorClass != ""]),
+				slog.Int64("response_bytes", tracked.responseBytes),
 			}
-			if streamCode != "" {
-				attrs = append(attrs, slog.String("error_code", streamCode))
+			if logicalOutcome != "" {
+				attrs = append(attrs, slog.String("logical_outcome", logicalOutcome))
+			}
+			if logicalCode != "" {
+				attrs = append(attrs, slog.String("error_code", logicalCode))
+			}
+			if tracked.writeErrorClass != "" {
+				attrs = append(attrs,
+					slog.String("write_error_class", tracked.writeErrorClass),
+					slog.String("transport_outcome", "response_write_failed"),
+					slog.String("cause_class", tracked.writeErrorClass))
+			}
+			if requestContextCancelled {
+				attrs = append(attrs,
+					slog.String("request_context_outcome", "cancelled"),
+					slog.String("transport_outcome", "request_context_cancelled"),
+					slog.String("cause_class", "request_context_cancelled"))
 			}
 			o.Log(ctx, level, "http", "http.request.finished", attrs...)
-			if observe {
-				if o.store != nil {
-					traceID, _ := activeSpanID(ctx)
-					o.store.RequestEnd(requestRecord{
-						Time: time.Now(), RunID: o.runID, RequestID: id, TraceID: traceID,
-						Route: route, Surface: Surface(ctx), Method: safeMethod(r.Method),
-						Status: status, DurationMS: elapsed.Milliseconds(), Outcome: outcome, ErrorCode: streamCode,
-					})
-				}
-				SpanOutcome(trace.SpanFromContext(ctx), outcome)
-				trace.SpanFromContext(ctx).End()
+			if o.store != nil {
+				traceID, _ := activeSpanID(ctx)
+				o.store.RequestEnd(requestRecord{
+					Time: time.Now(), RunID: o.runID, RequestID: id, TraceID: traceID,
+					Route: route, Surface: Surface(ctx), Method: safeMethod(r.Method),
+					Status: status, DurationMS: elapsed.Milliseconds(), Outcome: outcome, ErrorCode: logicalCode,
+				})
+			}
+			SpanOutcome(trace.SpanFromContext(ctx), outcome)
+			trace.SpanFromContext(ctx).End()
+			if recovered != nil {
+				panic(recovered)
 			}
 		}()
 		next.ServeHTTP(tracked, r.WithContext(ctx))
 	})
 }
-
 func routeClass(path string, mcpPath []string) string {
 	switch {
 	case path == "/mcp", len(mcpPath) != 0 && path == mcpPath[0]:
@@ -180,8 +223,11 @@ func safeMethod(method string) string {
 
 type statusWriter struct {
 	http.ResponseWriter
-	status    int
-	errorCode string
+	ctx             context.Context
+	status          int
+	errorCode       string
+	responseBytes   int64
+	writeErrorClass string
 }
 
 // RecordPublicError accepts only a known-format public code. It propagates
@@ -205,7 +251,9 @@ func (w *statusWriter) Write(body []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.ResponseWriter.Write(body)
+	n, err := w.ResponseWriter.Write(body)
+	w.recordWrite(n, len(body), err)
+	return n, err
 }
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Flush() {
@@ -218,10 +266,63 @@ func (w *statusWriter) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if !errors.Is(err, http.ErrNotSupported) {
+		w.recordWrite(0, 0, err)
+	}
+	return err
 }
 func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return http.NewResponseController(w.ResponseWriter).Hijack()
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if !errors.Is(err, http.ErrNotSupported) {
+		w.recordWrite(0, 0, err)
+	}
+	return conn, rw, err
+}
+
+func responseWriteErrorClass(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.Canceled):
+		return "request_context_cancelled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, net.ErrClosed):
+		return "peer_closed"
+	case errors.Is(err, io.ErrShortWrite):
+		return "short_write"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "deadline_exceeded"
+		}
+		return "network_write_error"
+	}
+	return "write_failed"
+}
+
+func (w *statusWriter) recordWrite(n, requested int, err error) {
+	if n > 0 {
+		w.responseBytes += int64(n)
+	}
+	if err == nil && requested > n {
+		err = io.ErrShortWrite
+	}
+	if err == nil || w.writeErrorClass != "" {
+		return
+	}
+	class := responseWriteErrorClass(err)
+	if class == "" {
+		return
+	}
+	w.writeErrorClass = class
+	if w.ctx != nil {
+		Log(w.ctx, slog.LevelWarn, "http", "http.response.write_failed",
+			slog.String("write_error_class", class), slog.String("cause_class", class),
+			slog.Int("status", w.status), slog.Int64("response_bytes", w.responseBytes))
+	}
 }
 
 // SecurityHTTP is invoked by an authentication endpoint owner. The final

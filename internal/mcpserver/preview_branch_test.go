@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,8 +30,7 @@ func TestPreviewBranchAbsoluteIndexAndLosslessYAML(t *testing.T) {
 		definitions: []previewDefinition{{
 			summary: kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: marker, Name: "Example",
 				Title: previewTestString("Example|Title"), Description: previewTestString("This is user data")},
-			body:  "name: Example|Injection\nproperties:\n  - name: detail\n",
-			value: json.RawMessage("{\"name\":\"Example|Injection\",\"properties\":[]}"),
+			body: "name: Example|Injection\nproperties:\n  - name: detail\n",
 		}},
 	}
 	doc := newViewDoc()

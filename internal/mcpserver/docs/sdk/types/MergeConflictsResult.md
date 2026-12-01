@@ -15,15 +15,6 @@ export interface MergeConflictsResult {
 }
 ```
 
-## Fields
-
-| Name       | Type              | Notes                                                                                 |
-| ---------- | ----------------- | ------------------------------------------------------------------------------------- |
-| `session`  | `string`          | Identifier of a Merge Session; retrieve it before resolving or finalizing.            |
-| `revision` | `number`          | Current optimistic Merge Session revision.                                            |
-| `items`    | `MergeConflict[]` | Items returned for this result or page.                                               |
-| `cursor?`  | `string`          | Opaque continuation token returned by a preceding page; reuse the same query context. |
-
 ## Related types
 
 - `sdk/types/MergeConflict.md`

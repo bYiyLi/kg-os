@@ -1,6 +1,6 @@
 {
   "name": "kgos",
-  "version": "0.3.23",
+  "version": "0.3.24",
   "private": true,
   "description": "KG OS monorepo",
   "license": "AGPL-3.0-only",
@@ -94,6 +94,7 @@
     ],
     "overrides": {
       "body-parser": "2.4.0",
+      "cross-spawn": "7.1.0",
       "re2js": "2.8.7",
       "smol-toml": "1.9.1",
       "re2js": "2.8.7",

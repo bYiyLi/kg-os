@@ -228,3 +228,13 @@ Web 页面布局、导航与具体操作交互由 [Web 设计](web.md)拥有，�
 公开语言参考（2026-09-15 核对；Lithograph 冻结 profile 而非未来网页变化决定实际支持范围）：[Constraints](https://neo4j.com/docs/cypher-manual/current/schema/constraints/)、[Full-text indexes](https://neo4j.com/docs/cypher-manual/current/indexes/semantic-indexes/full-text-indexes/)、[Vector indexes](https://neo4j.com/docs/cypher-manual/current/indexes/semantic-indexes/vector-indexes/)。研究证据不覆盖 ontology.md 的上层产品决定。
 
 实现、验证、提交和推送分别按真实执行结果报告；文档完成不代表 KG OS compiler 或依赖库集成已经通过验收。
+
+### Ontology Overview 单次快照物化与缓存
+
+MCP Ontology Overview 是只读派生视图，不是第二份持久化 Schema。构建时先读取 Default Branch 与 Branch 列表，固定排序后的 Branch 名称和 immutable Commit Head；随后对每个不同 Commit 只执行一次 Kernel 完整 Snapshot 解码。Kernel 内部投影同时返回该 Commit 的元数据、一致性结果、Domain、Definition、Domain 直接成员和 canonical Object Value。Commit 元数据读取与 Snapshot 完整性校验共享同一次解码，不能再调用 EvolutionGet 后重复解码。
+
+Snapshot 已包含 Graph Type、KG OS Internal Binding、Constraint 和 Index。Kernel 复用现有 decoder、Binding 解析、Consistency 检查及 Object canonical renderer；MCP 不再逐 Domain 调用 Ontology Read，也不再对同一 Ref 分别调用 Object Read Text 与 Object Read。Domain Includes 在同一 Snapshot 内解析为 Summary；Relationship Definition 的 From/To 直接来自 Summary。排序、Ref 索引、Domain 关联、Mermaid 和 Markdown 全部在内存完成。相同 Commit 的多个 Branch 共享同一份本次请求内的投影。
+
+完整 Markdown 仍由现有 Preview Renderer 生成并执行全部资源预算。PreviewMaxItems 默认 50,000、可配置最大 1,000,000。canonical JSON + YAML source materialization 使用 32 MiB source budget：逐对象先计算 JSON，超出剩余额度立即失败，不再渲染该对象 YAML；再检查 YAML，避免把超限正文继续累积到内存。最终 Markdown 另有独立的 32 MiB 上限。相同 Commit 的多个 Branch 只物化一次，但每个实际渲染的 Branch 都计入 source budget；任一 Snapshot/引用校验或预算失败时整份 Overview 失败，不缓存、不返回部分模型。公共 Ontology 渐进读取及 1..100 Ref batch 合同不变；新 Snapshot projection 仅为 internal Kernel/MCP 实现，不新增 MCP Tool、SDK、数据库表或 Lithograph 能力。
+
+完整结果复用现有进程内 Preview Cache，不持久化 Snapshot。Cache identity 为调用 principal 与 SHA-256(Default Branch + 按名称排序的 Branch 名称/Commit Head 集合)；省略 ViewRevision 的请求仍先读取 Default Branch 与 Branch Head 集合以计算指纹，命中后直接复用完整 Markdown 和 ViewRevision，不执行 Snapshot decoder 或 Markdown renderer。Head、Branch 增删/改名或 Default Branch 改变时产生新身份；旧 ViewRevision 仍在原 TTL/容量范围内代表原冻结文档。沿用 PreviewCacheEntries 默认 8、PreviewCacheTTL 默认 10 分钟、principal 隔离和原有淘汰行为；并发冷请求对同一 identity 共享一次构建，等待者取消不影响构建者。服务重启清空缓存，缓存不承担持久化或跨实例一致性。

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,32 +15,70 @@ import (
 	"github.com/bYiyLi/kg-os/internal/kernel"
 )
 
-const previewPageSize = 100
-
 type PreviewInput struct {
 	Offset       int    `json:"offset,omitempty" jsonschema:"Zero-based line offset in the complete Markdown view; default 0."`
 	Limit        *int   `json:"limit,omitempty" jsonschema:"Lines to return, 100 through 500; default 300. This limits the returned window, not the full view generation."`
-	ViewRevision string `json:"viewRevision,omitempty" jsonschema:"Revision from a previous preview call to read the same frozen view; omit to generate a new view."`
+	ViewRevision string `json:"viewRevision,omitempty" jsonschema:"Revision from a previous preview call to read the same frozen view; when omitted, the latest Branch Head set is resolved and an identical cached view is reused."`
 }
 type PreviewOutput struct {
-	TotalLines   int    `json:"totalLines"`
+	TotalLines   int    `json:"totalLines" jsonschema:"Total lines in the complete frozen view."`
 	Offset       int    `json:"offset"`
-	LineCount    int    `json:"lineCount"`
-	ViewRevision string `json:"viewRevision"`
+	LineCount    int    `json:"lineCount" jsonschema:"Actual lines returned; use offset plus lineCount for continuation."`
+	ViewRevision string `json:"viewRevision" jsonschema:"Opaque frozen view identifier, not a Commit or Branch reference."`
 	Preview      string `json:"preview"`
 }
 type previewCacheEntry struct {
-	lines     []string
-	expires   time.Time
-	principal string
+	lines       []string
+	expires     time.Time
+	principal   string
+	fingerprint string
+}
+type previewCacheKey struct {
+	principal   string
+	fingerprint string
+}
+type previewCacheBuild struct {
+	done     chan struct{}
+	revision string
+	entry    previewCacheEntry
+	err      error
 }
 type previewCache struct {
-	mu      sync.Mutex
-	entries map[string]previewCacheEntry
-	order   []string
+	mu            sync.Mutex
+	entries       map[string]previewCacheEntry
+	byFingerprint map[previewCacheKey]string
+	builds        map[previewCacheKey]*previewCacheBuild
+	order         []string
+}
+
+func (c *previewCache) initialize() {
+	if c.entries == nil {
+		c.entries = make(map[string]previewCacheEntry)
+	}
+	if c.byFingerprint == nil {
+		c.byFingerprint = make(map[previewCacheKey]string)
+	}
+	if c.builds == nil {
+		c.builds = make(map[previewCacheKey]*previewCacheBuild)
+	}
+}
+
+func (c *previewCache) remove(id string) {
+	entry, ok := c.entries[id]
+	if !ok {
+		return
+	}
+	delete(c.entries, id)
+	if entry.fingerprint != "" {
+		key := previewCacheKey{principal: entry.principal, fingerprint: entry.fingerprint}
+		if c.byFingerprint[key] == id {
+			delete(c.byFingerprint, key)
+		}
+	}
 }
 
 func (c *previewCache) prune(now time.Time) {
+	c.initialize()
 	active := c.order[:0]
 	for _, id := range c.order {
 		entry, ok := c.entries[id]
@@ -47,12 +86,105 @@ func (c *previewCache) prune(now time.Time) {
 			continue
 		}
 		if !entry.expires.After(now) {
-			delete(c.entries, id)
+			c.remove(id)
 			continue
 		}
 		active = append(active, id)
 	}
 	c.order = active
+}
+
+func (c *previewCache) getRevision(revision, principal string) (previewCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initialize()
+	c.prune(time.Now())
+	entry, ok := c.entries[revision]
+	if !ok || entry.principal != principal {
+		return previewCacheEntry{}, false
+	}
+	return entry, true
+}
+
+// getOrBuild reuses a complete view for the same principal and immutable Branch
+// Head set. Concurrent cold requests for the same identity share one build.
+func (c *previewCache) getOrBuild(ctx context.Context, key previewCacheKey, maxEntries int, ttl time.Duration, build func() ([]string, error)) (string, previewCacheEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return "", previewCacheEntry{}, err
+	}
+	c.mu.Lock()
+	c.initialize()
+	c.prune(time.Now())
+	if revision, ok := c.byFingerprint[key]; ok {
+		if entry, exists := c.entries[revision]; exists && entry.expires.After(time.Now()) && entry.principal == key.principal {
+			c.mu.Unlock()
+			return revision, entry, nil
+		}
+		delete(c.byFingerprint, key)
+	}
+	if pending, ok := c.builds[key]; ok {
+		done := pending.done
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", previewCacheEntry{}, ctx.Err()
+		case <-done:
+			if err := ctx.Err(); err != nil {
+				return "", previewCacheEntry{}, err
+			}
+			return pending.revision, pending.entry, pending.err
+		}
+	}
+	pending := &previewCacheBuild{done: make(chan struct{})}
+	c.builds[key] = pending
+	c.mu.Unlock()
+
+	// Always release waiters if a build panics. Let the original panic
+	// propagate to the caller's request recovery boundary.
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.builds[key] == pending {
+			pending.err = fmt.Errorf("INTERNAL_ERROR: Preview build interrupted")
+			delete(c.builds, key)
+			close(pending.done)
+		}
+	}()
+	lines, err := build()
+	if err == nil {
+		err = ctx.Err()
+	}
+	revision := ""
+	entry := previewCacheEntry{}
+	if err == nil {
+		revision, err = newPreviewRevision()
+	}
+	if err == nil {
+		entry = previewCacheEntry{
+			lines: lines, expires: time.Now().Add(ttl),
+			principal: key.principal, fingerprint: key.fingerprint,
+		}
+	}
+
+	c.mu.Lock()
+	if err == nil {
+		c.prune(time.Now())
+		for len(c.entries) >= maxEntries && len(c.order) > 0 {
+			oldest := c.order[0]
+			c.order = c.order[1:]
+			c.remove(oldest)
+		}
+		c.entries[revision] = entry
+		c.byFingerprint[key] = revision
+		c.order = append(c.order, revision)
+		pending.revision = revision
+		pending.entry = entry
+	}
+	pending.err = err
+	delete(c.builds, key)
+	close(pending.done)
+	c.mu.Unlock()
+	return revision, entry, err
 }
 
 func previewString(v *string) string {
@@ -84,14 +216,15 @@ func summaryFromMessage(message *string) string {
 }
 
 type previewDefinition struct {
-	summary kernel.Summary
-	body    string
-	value   json.RawMessage
+	summary     kernel.Summary
+	body        string
+	sourceBytes int
 }
 type previewDomain struct {
-	summary kernel.Summary
-	members []kernel.Summary
-	body    string
+	summary     kernel.Summary
+	members     []kernel.Summary
+	body        string
+	sourceBytes int
 }
 type branchSnapshot struct {
 	name, head  string
@@ -99,204 +232,206 @@ type branchSnapshot struct {
 	domains     []previewDomain
 	definitions []previewDefinition
 }
-
+type previewHeadSet struct {
+	defaultBranch string
+	branches      []kernel.EvolutionRefItem
+	fingerprint   string
+}
 type previewBuilder struct {
-	kernel   *kernel.Service
-	maxItems int
-	// Shared across all Branch snapshots: never accumulate more authoritative
-	// canonical text/JSON than one bounded Preview document can represent.
+	kernel         *kernel.Service
+	maxItems       int
 	remainingBytes *int
 }
 
-// paginate reads the complete pinned Ontology scope. Partial pagination must
-// fail rather than returning an incomplete authoritative Markdown document.
-func (b previewBuilder) paginate(ctx context.Context, state, scope string) ([]kernel.Summary, error) {
-	visited := make(map[string]bool)
-	cursor := ""
-	items := make([]kernel.Summary, 0)
-	for {
-		request := kernel.OntologyReadRequest{At: state, Limit: previewPageSize, Cursor: cursor}
-		if scope != "" {
-			request.Refs = []string{scope}
-		}
-		page, err := b.kernel.ReadOntology(ctx, request)
-		if err != nil {
-			return nil, err
-		}
-		if page.State != state || len(page.Results) != 1 {
-			return nil, fmt.Errorf("RESOURCE_ERROR: pinned Ontology scope changed")
-		}
-		current := page.Results[0]
-		if scope != "" && current.Ref != scope {
-			return nil, fmt.Errorf("RESOURCE_ERROR: unexpected Ontology scope")
-		}
-		if current.Total < 0 || len(items)+len(current.Items) > b.maxItems {
-			return nil, fmt.Errorf("RESOURCE_ERROR: Ontology exceeds view budget")
-		}
-		items = append(items, current.Items...)
-		if current.Cursor == "" {
-			if len(items) != current.Total {
-				return nil, fmt.Errorf("RESOURCE_ERROR: incomplete Ontology pagination")
-			}
-			return items, nil
-		}
-		if len(current.Items) == 0 || visited[current.Cursor] {
-			return nil, fmt.Errorf("RESOURCE_ERROR: Ontology pagination did not make progress")
-		}
-		visited[current.Cursor] = true
-		cursor = current.Cursor
+func renderPreviewObject(value kernel.ObjectValue, usedBytes, sourceBudget int) (string, int, error) {
+	jsonBody, err := kernel.RenderObjectJSON(value)
+	if err != nil {
+		return "", 0, err
 	}
-}
-func registerSummary(store map[string]kernel.Summary, item kernel.Summary, maxItems int) (bool, error) {
-	if before, exists := store[item.Ref]; exists {
-		if before.Kind != item.Kind || before.Name != item.Name {
-			return false, fmt.Errorf("RESOURCE_ERROR: inconsistent Ontology identity")
-		}
-		return false, nil
+	if usedBytes > sourceBudget || len(jsonBody) > sourceBudget-usedBytes {
+		return "", 0, fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
 	}
-	if len(store) >= maxItems {
-		return false, fmt.Errorf("RESOURCE_ERROR: Ontology exceeds item budget")
+	yamlBody, err := kernel.RenderObjectYAML(value)
+	if err != nil {
+		return "", 0, err
 	}
-	store[item.Ref] = item
-	return true, nil
-}
-func (b previewBuilder) collect(ctx context.Context, head string, overview []kernel.Summary) (map[string]kernel.Summary, map[string]kernel.Summary, map[string][]kernel.Summary, error) {
-	domains := make(map[string]kernel.Summary)
-	definitions := make(map[string]kernel.Summary)
-	members := make(map[string][]kernel.Summary)
-	queue := make([]string, 0)
-	classify := func(item kernel.Summary) error {
-		switch item.Kind {
-		case kernel.KindDomain:
-			added, err := registerSummary(domains, item, b.maxItems)
-			if err != nil {
-				return err
-			}
-			if added {
-				queue = append(queue, item.Ref)
-			}
-		case kernel.KindNodeDefinition, kernel.KindRelationshipDefinition:
-			if _, err := registerSummary(definitions, item, b.maxItems); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("RESOURCE_ERROR: unexpected Ontology kind %s", item.Kind)
-		}
-		if len(domains)+len(definitions) > b.maxItems {
-			return fmt.Errorf("RESOURCE_ERROR: Ontology exceeds item budget")
-		}
-		return nil
+	if len(yamlBody) > sourceBudget-usedBytes-len(jsonBody) {
+		return "", 0, fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
 	}
-	for _, summary := range overview {
-		if err := classify(summary); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	for len(queue) > 0 {
-		ref := queue[0]
-		queue = queue[1:]
-		children, err := b.paginate(ctx, head, ref)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		members[ref] = children
-		for _, summary := range children {
-			if err := classify(summary); err != nil {
-				return nil, nil, nil, err
-			}
-		}
-	}
-	return domains, definitions, members, nil
+	return string(yamlBody), len(yamlBody) + len(jsonBody), nil
 }
 
-func sortedRefs(items map[string]kernel.Summary) []string {
-	refs := make([]string, 0, len(items))
-	for ref := range items {
-		refs = append(refs, ref)
-	}
-	sort.Strings(refs)
-	return refs
-}
-func (b previewBuilder) loadBodies(ctx context.Context, state string, refs []string) (map[string]string, map[string]json.RawMessage, error) {
-	texts := make(map[string]string, len(refs))
-	values := make(map[string]json.RawMessage, len(refs))
-	for i := 0; i < len(refs); i += previewPageSize {
-		batch := refs[i:min(i+previewPageSize, len(refs))]
-		r := kernel.ObjectReadRequest{At: state, Refs: batch}
-		textResult, err := b.kernel.ReadObjectTexts(ctx, r)
-		if err != nil {
-			return nil, nil, err
-		}
-		valueResult, err := b.kernel.ReadObjects(ctx, r)
-		if err != nil {
-			return nil, nil, err
-		}
-		if textResult.State != state || valueResult.State != state || len(textResult.Results) != len(batch) || len(valueResult.Results) != len(batch) {
-			return nil, nil, fmt.Errorf("RESOURCE_ERROR: pinned Ontology body read mismatch")
-		}
-		for _, item := range textResult.Results {
-			if b.remainingBytes != nil {
-				if len(item.Body) > *b.remainingBytes {
-					return nil, nil, fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
-				}
-				*b.remainingBytes -= len(item.Body)
-			}
-			texts[item.Ref] = item.Body
-		}
-		for _, item := range valueResult.Results {
-			if b.remainingBytes != nil {
-				if len(item.Value) > *b.remainingBytes {
-					return nil, nil, fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
-				}
-				*b.remainingBytes -= len(item.Value)
-			}
-			values[item.Ref] = item.Value
-		}
-	}
-	for _, ref := range refs {
-		if _, exists := texts[ref]; !exists {
-			return nil, nil, fmt.Errorf("RESOURCE_ERROR: missing canonical Ontology text")
-		}
-		if _, exists := values[ref]; !exists {
-			return nil, nil, fmt.Errorf("RESOURCE_ERROR: missing canonical Ontology value")
-		}
-	}
-	return texts, values, nil
-}
-func (b previewBuilder) snapshot(ctx context.Context, name, head string) (branchSnapshot, error) {
+func (b previewBuilder) snapshot(ctx context.Context, head string) (branchSnapshot, error) {
 	if !strings.HasPrefix(head, "commit/") {
 		return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: Branch Head is not pinned")
 	}
-	commit, err := b.kernel.EvolutionGet(ctx, kernel.EvolutionGetRequest{State: head})
+	view, err := b.kernel.ReadOntologySnapshotView(ctx, head)
 	if err != nil {
 		return branchSnapshot{}, err
 	}
-	if commit.State != head {
-		return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: Commit metadata changed")
+	if view.State != head || view.Commit.State != head || view.Commit.Consistency.Status != "valid" {
+		return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: pinned Ontology Snapshot changed or is inconsistent")
 	}
-	overview, err := b.paginate(ctx, head, "")
-	if err != nil {
-		return branchSnapshot{}, err
+	if len(view.Domains)+len(view.Definitions) > b.maxItems {
+		return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: Ontology exceeds view budget")
 	}
-	domainMap, definitionMap, members, err := b.collect(ctx, head, overview)
-	if err != nil {
-		return branchSnapshot{}, err
+	snapshot := branchSnapshot{head: head, commit: view.Commit}
+	sourceBudget := maxMarkdownBytes
+	if b.remainingBytes != nil && *b.remainingBytes < sourceBudget {
+		sourceBudget = *b.remainingBytes
 	}
-	domainRefs := sortedRefs(domainMap)
-	definitionRefs := sortedRefs(definitionMap)
-	refs := append(append(make([]string, 0, len(domainRefs)+len(definitionRefs)), domainRefs...), definitionRefs...)
-	texts, values, err := b.loadBodies(ctx, head, refs)
-	if err != nil {
-		return branchSnapshot{}, err
+	sourceBytes := 0
+	for _, item := range view.Domains {
+		if err := ctx.Err(); err != nil {
+			return branchSnapshot{}, err
+		}
+		if item.Summary.Kind != kernel.KindDomain || item.Value.Kind != kernel.KindDomain || item.Value.Domain == nil {
+			return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: invalid Domain Snapshot projection")
+		}
+		body, itemBytes, renderErr := renderPreviewObject(item.Value, sourceBytes, sourceBudget)
+		if renderErr != nil {
+			return branchSnapshot{}, renderErr
+		}
+		sourceBytes += itemBytes
+		snapshot.domains = append(snapshot.domains, previewDomain{
+			summary: item.Summary, members: append([]kernel.Summary(nil), item.Members...),
+			body: body, sourceBytes: itemBytes,
+		})
 	}
-	snapshot := branchSnapshot{name: name, head: head, commit: commit}
-	for _, ref := range domainRefs {
-		snapshot.domains = append(snapshot.domains, previewDomain{summary: domainMap[ref], body: texts[ref], members: members[ref]})
-	}
-	for _, ref := range definitionRefs {
-		snapshot.definitions = append(snapshot.definitions, previewDefinition{summary: definitionMap[ref], body: texts[ref], value: values[ref]})
+	for _, item := range view.Definitions {
+		if err := ctx.Err(); err != nil {
+			return branchSnapshot{}, err
+		}
+		if (item.Summary.Kind != kernel.KindNodeDefinition && item.Summary.Kind != kernel.KindRelationshipDefinition) || item.Value.Kind != item.Summary.Kind || item.Value.Definition == nil {
+			return branchSnapshot{}, fmt.Errorf("RESOURCE_ERROR: invalid Definition Snapshot projection")
+		}
+		body, itemBytes, renderErr := renderPreviewObject(item.Value, sourceBytes, sourceBudget)
+		if renderErr != nil {
+			return branchSnapshot{}, renderErr
+		}
+		sourceBytes += itemBytes
+		snapshot.definitions = append(snapshot.definitions, previewDefinition{
+			summary: item.Summary, body: body, sourceBytes: itemBytes,
+		})
 	}
 	return snapshot, nil
+}
+func (b previewBuilder) consumeSourceBudget(snapshot branchSnapshot) error {
+	if b.remainingBytes == nil {
+		return nil
+	}
+	for _, item := range snapshot.domains {
+		if item.sourceBytes > *b.remainingBytes {
+			return fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
+		}
+		*b.remainingBytes -= item.sourceBytes
+	}
+	for _, item := range snapshot.definitions {
+		if item.sourceBytes > *b.remainingBytes {
+			return fmt.Errorf("RESOURCE_ERROR: Preview source exceeds document budget")
+		}
+		*b.remainingBytes -= item.sourceBytes
+	}
+	return nil
+}
+
+func buildBranchSnapshots(branches []kernel.EvolutionRefItem, load func(string) (branchSnapshot, error), consume func(branchSnapshot) error) ([]branchSnapshot, error) {
+	byState := make(map[string]branchSnapshot, len(branches))
+	seenNames := make(map[string]struct{}, len(branches))
+	snapshots := make([]branchSnapshot, 0, len(branches))
+	for _, branch := range branches {
+		if branch.Name == "" || !strings.HasPrefix(branch.State, "commit/") {
+			return nil, fmt.Errorf("RESOURCE_ERROR: invalid Branch identity or unpinned Head")
+		}
+		if _, exists := seenNames[branch.Name]; exists {
+			return nil, fmt.Errorf("RESOURCE_ERROR: duplicate Branch name")
+		}
+		seenNames[branch.Name] = struct{}{}
+		snapshot, exists := byState[branch.State]
+		if !exists {
+			loaded, err := load(branch.State)
+			if err != nil {
+				return nil, err
+			}
+			if loaded.head != branch.State {
+				return nil, fmt.Errorf("RESOURCE_ERROR: Snapshot State does not match Branch Head")
+			}
+			snapshot = loaded
+			byState[branch.State] = loaded
+		}
+		if consume != nil {
+			if err := consume(snapshot); err != nil {
+				return nil, err
+			}
+		}
+		snapshot.name = branch.Name
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+type previewBranchIdentity struct {
+	Name  string
+	State string
+}
+
+type previewFingerprintPayload struct {
+	Version       int
+	DefaultBranch string
+	Branches      []previewBranchIdentity
+}
+
+func previewHeadFingerprint(defaultBranch string, branches []kernel.EvolutionRefItem) (string, error) {
+	ordered := make([]previewBranchIdentity, len(branches))
+	for i, branch := range branches {
+		ordered[i] = previewBranchIdentity{Name: branch.Name, State: branch.State}
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+	payload, err := json.Marshal(previewFingerprintPayload{Version: 1, DefaultBranch: defaultBranch, Branches: ordered})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func readPreviewHeads(ctx context.Context, k *kernel.Service) (previewHeadSet, error) {
+	overview, err := k.EvolutionOverview(ctx)
+	if err != nil {
+		return previewHeadSet{}, err
+	}
+	defaultBranch := strings.TrimPrefix(overview.DefaultBranch, "branch/")
+	if defaultBranch == "" {
+		return previewHeadSet{}, fmt.Errorf("RESOURCE_ERROR: default Branch is missing")
+	}
+	refs, err := k.EvolutionBranchList(ctx)
+	if err != nil {
+		return previewHeadSet{}, err
+	}
+	branches := append([]kernel.EvolutionRefItem(nil), refs.Items...)
+	sort.Slice(branches, func(i, j int) bool { return branches[i].Name < branches[j].Name })
+	seen := make(map[string]struct{}, len(branches))
+	defaultFound := false
+	for _, branch := range branches {
+		if branch.Name == "" || !strings.HasPrefix(branch.State, "commit/") {
+			return previewHeadSet{}, fmt.Errorf("RESOURCE_ERROR: invalid Branch identity or unpinned Head")
+		}
+		if _, exists := seen[branch.Name]; exists {
+			return previewHeadSet{}, fmt.Errorf("RESOURCE_ERROR: duplicate Branch name")
+		}
+		seen[branch.Name] = struct{}{}
+		if branch.Name == defaultBranch {
+			defaultFound = true
+		}
+	}
+	if !defaultFound {
+		return previewHeadSet{}, fmt.Errorf("RESOURCE_ERROR: default Branch is not present in Branch list")
+	}
+	fingerprint, err := previewHeadFingerprint(defaultBranch, branches)
+	if err != nil {
+		return previewHeadSet{}, err
+	}
+	return previewHeadSet{defaultBranch: defaultBranch, branches: branches, fingerprint: fingerprint}, nil
 }
 
 func newPreviewRevision() (string, error) {
@@ -319,22 +454,15 @@ func definitionGraph(definitions []previewDefinition) (string, error) {
 		if definition.summary.Kind != kernel.KindRelationshipDefinition {
 			continue
 		}
-		var value map[string]json.RawMessage
-		if err := json.Unmarshal(definition.value, &value); err != nil || value == nil {
-			return "", fmt.Errorf("RESOURCE_ERROR: Relationship Definition value is invalid")
+		fromRef, toRef := "", ""
+		if definition.summary.From != nil {
+			fromRef = *definition.summary.From
 		}
-		endpoints := make([]string, 2)
-		for index, key := range []string{"from", "to"} {
-			raw, found := value[key]
-			if !found || string(raw) == "null" {
-				continue
-			}
-			if err := json.Unmarshal(raw, &endpoints[index]); err != nil {
-				return "", fmt.Errorf("RESOURCE_ERROR: invalid Relationship endpoint")
-			}
+		if definition.summary.To != nil {
+			toRef = *definition.summary.To
 		}
-		from, hasFrom := ids[endpoints[0]]
-		to, hasTo := ids[endpoints[1]]
+		from, hasFrom := ids[fromRef]
+		to, hasTo := ids[toRef]
 		if hasFrom && hasTo {
 			lines = append(lines, fmt.Sprintf("  %s -->|\"%s\"| %s", from, mermaidLabel(definition.summary.Ref), to))
 		} else {
@@ -462,32 +590,21 @@ func renderBranch(d *viewDoc, snapshot branchSnapshot, id int) error {
 	return d.end(id)
 }
 
-func renderPreview(ctx context.Context, k *kernel.Service, maxItems int) ([]string, error) {
+func renderPreview(ctx context.Context, k *kernel.Service, maxItems int, heads previewHeadSet) ([]string, error) {
 	remaining := maxMarkdownBytes
 	b := previewBuilder{kernel: k, maxItems: maxItems, remainingBytes: &remaining}
-	overview, err := k.EvolutionOverview(ctx)
+	snapshots, err := buildBranchSnapshots(heads.branches, func(state string) (branchSnapshot, error) {
+		return b.snapshot(ctx, state)
+	}, b.consumeSourceBudget)
 	if err != nil {
 		return nil, err
-	}
-	refs, err := k.EvolutionBranchList(ctx)
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(refs.Items, func(i, j int) bool { return refs.Items[i].Name < refs.Items[j].Name })
-	snapshots := make([]branchSnapshot, 0, len(refs.Items))
-	for _, branch := range refs.Items {
-		snapshot, err := b.snapshot(ctx, branch.Name, branch.State)
-		if err != nil {
-			return nil, err
-		}
-		snapshots = append(snapshots, snapshot)
 	}
 	d := newViewDoc()
 	ids := make([]int, len(snapshots))
 	for i := range ids {
 		ids[i] = d.reserve()
 	}
-	defaultBranch := overview.DefaultBranch
+	defaultBranch := heads.defaultBranch
 	if !strings.HasPrefix(defaultBranch, "branch/") {
 		defaultBranch = "branch/" + defaultBranch
 	}
@@ -502,6 +619,9 @@ func renderPreview(ctx context.Context, k *kernel.Service, maxItems int) ([]stri
 	}
 	d.lines = append(d.lines, "", "---", "")
 	for idx, snapshot := range snapshots {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := renderBranch(d, snapshot, ids[idx]); err != nil {
 			return nil, err
 		}
@@ -517,42 +637,30 @@ func (s *Server) preview(ctx context.Context, principal string, input PreviewInp
 	if limit < 100 || limit > 500 || input.Offset < 0 {
 		return PreviewOutput{}, fmt.Errorf("INVALID_ARGUMENT: Invalid preview line window")
 	}
-	now := time.Now()
-	s.previewCache.mu.Lock()
-	if s.previewCache.entries == nil {
-		s.previewCache.entries = make(map[string]previewCacheEntry)
-	}
-	s.previewCache.prune(now)
-	entry, exists := s.previewCache.entries[input.ViewRevision]
-	if input.ViewRevision != "" && (!exists || entry.principal != principal) {
-		s.previewCache.mu.Unlock()
-		return PreviewOutput{}, fmt.Errorf("VIEW_EXPIRED: Preview revision is expired or unavailable")
-	}
-	s.previewCache.mu.Unlock()
-	revision := input.ViewRevision
-	if !exists {
-		lines, err := renderPreview(ctx, s.kernel, s.previewMaxItems)
+	var revision string
+	var entry previewCacheEntry
+	if input.ViewRevision != "" {
+		var exists bool
+		entry, exists = s.previewCache.getRevision(input.ViewRevision, principal)
+		if !exists {
+			return PreviewOutput{}, fmt.Errorf("VIEW_EXPIRED: Preview revision is expired or unavailable")
+		}
+		revision = input.ViewRevision
+	} else {
+		heads, err := readPreviewHeads(ctx, s.kernel)
 		if err != nil {
 			return PreviewOutput{}, err
 		}
-		revision, err = newPreviewRevision()
+		key := previewCacheKey{principal: principal, fingerprint: heads.fingerprint}
+		revision, entry, err = s.previewCache.getOrBuild(ctx, key, s.previewCacheEntries, s.previewCacheTTL, func() ([]string, error) {
+			return renderPreview(ctx, s.kernel, s.previewMaxItems, heads)
+		})
 		if err != nil {
 			return PreviewOutput{}, err
 		}
-		entry = previewCacheEntry{lines: lines, expires: time.Now().Add(s.previewCacheTTL), principal: principal}
-		s.previewCache.mu.Lock()
-		s.previewCache.prune(time.Now())
-		for len(s.previewCache.entries) >= s.previewCacheEntries {
-			oldest := s.previewCache.order[0]
-			s.previewCache.order = s.previewCache.order[1:]
-			if _, ok := s.previewCache.entries[oldest]; ok {
-				delete(s.previewCache.entries, oldest)
-				break
-			}
-		}
-		s.previewCache.entries[revision] = entry
-		s.previewCache.order = append(s.previewCache.order, revision)
-		s.previewCache.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return PreviewOutput{}, err
 	}
 	if input.Offset > len(entry.lines) {
 		return PreviewOutput{}, fmt.Errorf("INVALID_ARGUMENT: offset exceeds totalLines")

@@ -9,12 +9,6 @@ export interface EvolutionRefListResult {
 }
 ```
 
-## Fields
-
-| Name    | Type                 | Notes                                   |
-| ------- | -------------------- | --------------------------------------- |
-| `items` | `EvolutionRefItem[]` | Items returned for this result or page. |
-
 ## Related types
 
 - `sdk/types/EvolutionRefItem.md`

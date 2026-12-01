@@ -11,13 +11,6 @@ export interface TagCreateRequest {
 }
 ```
 
-## Fields
-
-| Name     | Type       | Notes                                                        |
-| -------- | ---------- | ------------------------------------------------------------ |
-| `name`   | `string`   | Name of this Branch, Tag, or public resource.                |
-| `target` | `StateRef` | Existing target StateRef (commit, branch, or tag) for a Tag. |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

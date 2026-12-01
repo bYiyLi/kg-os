@@ -11,13 +11,6 @@ export interface StateSetDataRequest {
 }
 ```
 
-## Fields
-
-| Name    | Type        | Notes                                                                         |
-| ------- | ----------- | ----------------------------------------------------------------------------- |
-| `state` | `StateRef`  | StateRef to the existing Commit whose mutable sidecar Data is updated.        |
-| `data`  | `JsonValue` | JSON-compatible mutable State Data; not part of the versioned graph snapshot. |
-
 ## Related types
 
 - `sdk/types/JsonValue.md`

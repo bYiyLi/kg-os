@@ -11,13 +11,6 @@ export interface EvolutionObjectFilter {
 }
 ```
 
-## Fields
-
-| Name          | Type       | Notes                                                                                       |
-| ------------- | ---------- | ------------------------------------------------------------------------------------------- |
-| `anchorState` | `StateRef` | StateRef at which the filtered Object identity was observed.                                |
-| `ref`         | `string`   | Canonical public Object identity. Do not treat a mutable title or business key as identity. |
-
 ## Related types
 
 - `sdk/types/StateRef.md`

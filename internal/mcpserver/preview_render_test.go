@@ -1,10 +1,10 @@
 package mcpserver
 
 import (
-	"encoding/json"
-	"github.com/bYiyLi/kg-os/internal/kernel"
 	"strings"
 	"testing"
+
+	"github.com/bYiyLi/kg-os/internal/kernel"
 )
 
 func previewTestString(s string) *string { return &s }
@@ -42,64 +42,27 @@ func TestPreviewSummaryAndNavigationSafety(t *testing.T) {
 	}
 }
 
-func TestPreviewRegistrationAndGraphValidation(t *testing.T) {
-	items := map[string]kernel.Summary{}
-	domain := kernel.Summary{Kind: kernel.KindDomain, Ref: "domain:Example", Name: "Example"}
-	added, err := registerSummary(items, domain, 2)
-	if err != nil || !added {
-		t.Fatal("new Domain rejected")
-	}
-	added, err = registerSummary(items, domain, 2)
-	if err != nil || added {
-		t.Fatal("duplicate Domain was not idempotent")
-	}
-	changed := domain
-	changed.Name = "changed"
-	if _, err = registerSummary(items, changed, 2); err == nil {
-		t.Fatal("mismatched Domain name accepted")
-	}
-	changed = domain
-	changed.Kind = kernel.KindNodeDefinition
-	if _, err = registerSummary(items, changed, 2); err == nil {
-		t.Fatal("mismatched Domain kind accepted")
-	}
-	node := kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: "node:Alpha", Name: "Alpha"}
-	if _, err = registerSummary(items, node, 2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = registerSummary(items, kernel.Summary{Ref: "node:Beta", Name: "Beta"}, 2); err == nil {
-		t.Fatal("Ontology item budget exceeded without error")
-	}
-	refs := sortedRefs(items)
-	if len(refs) != 2 || refs[0] != "domain:Example" || refs[1] != "node:Alpha" {
-		t.Fatalf("nondeterministic refs: %v", refs)
-	}
-
-	nodeA := previewDefinition{summary: kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: "node:Person", Name: "Person"}}
-	nodeB := previewDefinition{summary: kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: "node:Company", Name: "Company"}}
-	edge := previewDefinition{
-		summary: kernel.Summary{Kind: kernel.KindRelationshipDefinition, Ref: "relationship:WORKS_AT", Name: "WORKS_AT"},
-		value:   json.RawMessage("{\"from\":\"node:Person\",\"to\":\"node:Company\"}"),
-	}
+func TestPreviewDefinitionGraphUsesValidatedSnapshotSummaryEndpoints(t *testing.T) {
+	from, to := "node:Person", "node:Company"
+	nodeA := previewDefinition{summary: kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: from, Name: "Person"}}
+	nodeB := previewDefinition{summary: kernel.Summary{Kind: kernel.KindNodeDefinition, Ref: to, Name: "Company"}}
+	edge := previewDefinition{summary: kernel.Summary{
+		Kind: kernel.KindRelationshipDefinition, Ref: "relationship:WORKS_AT", Name: "WORKS_AT",
+		From: &from, To: &to,
+	}}
 	graph, err := definitionGraph([]previewDefinition{nodeA, nodeB, edge})
 	if err != nil || !strings.Contains(graph, "d0 -->|") || !strings.Contains(graph, "| d1") {
 		t.Fatalf("endpoint type edge missing: %s %v", graph, err)
 	}
-	edge.value = json.RawMessage("{\"from\":null,\"to\":null}")
+	edge.summary.From, edge.summary.To = nil, nil
 	graph, err = definitionGraph([]previewDefinition{nodeA, nodeB, edge})
 	if err != nil || !strings.Contains(graph, "端点无类型约束") {
 		t.Fatalf("unconstrained relation falsely typed: %s %v", graph, err)
 	}
-	edge.value = json.RawMessage("{\"from\":\"node:Ghost\",\"to\":\"node:Company\"}")
+	missing := "node:Ghost"
+	edge.summary.From, edge.summary.To = &missing, &to
 	graph, err = definitionGraph([]previewDefinition{nodeA, nodeB, edge})
-	if err != nil || strings.Contains(graph, " -->|") {
-		t.Fatalf("phantom endpoint edge: %s %v", graph, err)
-	}
-	for _, invalid := range []string{"not-json", "null", "[]",
-		"{\"from\":42,\"to\":\"node:Company\"}", "{\"from\":{},\"to\":\"node:Company\"}"} {
-		edge.value = json.RawMessage(invalid)
-		if _, err = definitionGraph([]previewDefinition{nodeA, nodeB, edge}); err == nil {
-			t.Errorf("invalid Relationship Definition accepted: %s", invalid)
-		}
+	if err != nil || strings.Contains(graph, " -->|") || !strings.Contains(graph, "端点无类型约束") {
+		t.Fatalf("missing endpoint produced a phantom edge: %s %v", graph, err)
 	}
 }

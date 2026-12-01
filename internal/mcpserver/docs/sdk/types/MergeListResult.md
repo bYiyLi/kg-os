@@ -11,13 +11,6 @@ export interface MergeListResult {
 }
 ```
 
-## Fields
-
-| Name      | Type                    | Notes                                                                                 |
-| --------- | ----------------------- | ------------------------------------------------------------------------------------- |
-| `items`   | `MergeSessionSummary[]` | Items returned for this result or page.                                               |
-| `cursor?` | `string`                | Opaque continuation token returned by a preceding page; reuse the same query context. |
-
 ## Related types
 
 - `sdk/types/MergeSessionSummary.md`
