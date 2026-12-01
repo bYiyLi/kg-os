@@ -263,3 +263,15 @@ it("returns separate empty containers so one scene cannot mutate another scene's
   first.nodes.push(captionNode({ name: "Local" }));
   expect(emptyGraph()).toEqual({ nodes: [], relationships: [], limited: false });
 });
+
+it("rejects an entity property container that exceeds the supported item budget", () => {
+  const values: JsonValue[] = Array.from({ length: 100_001 }, () => null);
+  expect(() => projectGraph([[node(1, { values })]])).toThrow("Invalid graph response");
+});
+
+it("marks oversized nested result containers as limited instead of accepting fabricated graph data", () => {
+  const values: JsonValue[] = Array.from({ length: 100_001 }, () => null);
+  const result = projectGraph([[node(1), values]]);
+  expect(result.nodes.map((item) => item.id)).toEqual(["n:1"]);
+  expect(result.limited).toBe(true);
+});

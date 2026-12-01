@@ -172,3 +172,13 @@ it("validates typed graph endpoints, internal nodes and directed relationships",
     validateNeighbor([node(1), edge(1, 1, 2), { ...node(2), labels: ["__kgos_internal"] }], "n:1");
   }).toThrow();
 });
+
+it.each([
+  [null, edge(1, 1, 2), node(2)],
+  [node(1), null, node(2)],
+  [node(1), edge(1, 1, 2), null]
+] satisfies JsonValue[][])("rejects a missing typed neighbor field: %j", (...values) => {
+  expect(() => {
+    validateNeighbor(values, "n:1");
+  }).toThrow("Invalid knowledge search response");
+});
