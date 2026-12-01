@@ -1,4 +1,4 @@
-export const KGOS_VERSION = "0.3.24";
+export const KGOS_VERSION = "0.3.25";
 export const PRODUCT_NAME = "KG OS";
 
 export {
